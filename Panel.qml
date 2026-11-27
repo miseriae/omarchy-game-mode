@@ -35,6 +35,13 @@ Panel {
   readonly property bool autoActive: active && reasons.indexOf("gamemode") >= 0
   readonly property bool manualActive: active && reasons.indexOf("manual") >= 0
   readonly property bool cpuMax: current ? current.cpu_profile === "max" : false
+  readonly property bool cpuCool: current ? current.cpu_profile === "cool" : false
+  readonly property bool coolOk: current ? current.cool_ok !== false : true
+  readonly property bool coolSupported: current
+    ? (current.cool_supported !== undefined
+        ? current.cool_supported === true
+        : (current.cpu_profile === "cool" && current.helper === "installed"))
+    : false
   readonly property bool helperInstalled: current ? current.helper !== "absent" : false
   readonly property string helperMode: current && current.helper ? String(current.helper) : "absent"
   readonly property bool onBattery: hostWidget ? hostWidget.onBattery === true : false
@@ -68,9 +75,16 @@ Panel {
   readonly property bool eppOk: current ? current.epp_ok !== false : true
   readonly property bool ppdOk: current ? current.ppd_ok !== false : true
   readonly property string reasonsValue: reasons.length > 0 ? reasons.join(", ") : "none"
-  readonly property string cpuProfileValue: current
-    ? ((current.cpu_profile || "auto") + (helperMode === "installed" ? "" : "  ·  helper " + helperMode))
-    : "?"
+  readonly property string cpuProfileValue: {
+    if (!current) return "?"
+    var profile = current.cpu_profile || "auto"
+    var text = profile
+    if (profile === "cool" && current.cpu_max_freq_mhz !== undefined && current.cpu_max_freq_mhz !== null)
+      text += "  ·  max " + fmt(current.cpu_max_freq_mhz, " MHz")
+    if (helperMode !== "installed")
+      text += "  ·  helper " + helperMode
+    return text
+  }
   readonly property string batteryValue: onBattery ? "on battery" : "AC"
   readonly property string windowTitle: windowInfo && windowInfo.title
     ? windowInfo.title
@@ -96,14 +110,21 @@ Panel {
   readonly property string fansValue: fans
     ? ("CPU " + fmt(fans.cpu_rpm, " RPM") + "  ·  GPU " + fmt(fans.gpu_rpm, " RPM"))
     : "?"
+  readonly property string socValue: {
+    var parts = []
+    var ppt = current ? (current.soc_ppt_w !== undefined ? current.soc_ppt_w : current.igpu_ppt_w) : undefined
+    var edge = current ? (current.soc_edge_c !== undefined ? current.soc_edge_c : current.igpu_temp_c) : undefined
+    if (ppt !== undefined && ppt !== null)
+      parts.push("PPT " + fmt(ppt, " W"))
+    if (edge !== undefined && edge !== null)
+      parts.push("edge " + fmt(edge, "°C"))
+    return parts.length > 0 ? parts.join("  ·  ") : ""
+  }
+  readonly property bool socVisible: socValue !== ""
   readonly property string igpuValue: {
     var parts = []
     if (current && current.igpu_busy_percent !== undefined && current.igpu_busy_percent !== null)
       parts.push("busy " + fmt(current.igpu_busy_percent, "%"))
-    if (current && current.igpu_temp_c !== undefined && current.igpu_temp_c !== null)
-      parts.push(fmt(current.igpu_temp_c, "°C"))
-    if (current && current.igpu_ppt_w !== undefined && current.igpu_ppt_w !== null)
-      parts.push(fmt(current.igpu_ppt_w, "W"))
     if (current && current.igpu_sclk_mhz !== undefined && current.igpu_sclk_mhz !== null)
       parts.push(fmt(current.igpu_sclk_mhz, "MHz"))
     return parts.length > 0 ? parts.join("  ·  ") : ""
@@ -168,6 +189,10 @@ Panel {
   function cpuMaxNow() {
     cpuConfirm = false
     if (hostWidget) hostWidget.cpuMax()
+  }
+
+  function cpuCoolNow() {
+    if (hostWidget) hostWidget.cpuCoolProfile()
   }
 
   function cpuAutoNow() {
@@ -292,8 +317,8 @@ Panel {
             textFormat: Text.PlainText
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            text: root.cpuMax ? "MAX CPU" : (root.onBattery ? "BATTERY" : "AC")
-            color: root.cpuMax ? root.urgent : root.muted
+            text: root.cpuMax ? "MAX CPU" : (root.cpuCool ? "COOL CPU" : (root.onBattery ? "BATTERY" : "AC"))
+            color: root.cpuMax ? root.urgent : (root.cpuCool ? root.accent : root.muted)
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
             font.letterSpacing: 1
@@ -309,16 +334,24 @@ Panel {
 
         Text {
           textFormat: Text.PlainText
-          visible: root.active && (!root.governorOk || !root.eppOk)
+          visible: root.active && (!root.governorOk || !root.eppOk || (root.cpuCool && (!root.coolOk || !root.coolSupported)))
           width: parent.width
           wrapMode: Text.Wrap
           text: {
             if (!root.helperInstalled)
               return "The CPU helper is not installed. Run `gaming-mode install-helper` in a terminal, then `gaming-mode cpu auto`."
+            if (root.cpuCool && !root.coolSupported)
+              return "The installed CPU helper does not support COOL CPU. Reinstall it with `gaming-mode install-helper`, then `gaming-mode cpu cool`."
             if (root.helperMode === "legacy" && !root.eppOk)
               return "The CPU helper is outdated and cannot set EPP. Reinstall it with `gaming-mode install-helper`, then `gaming-mode cpu auto`."
+            if (root.cpuCool && !root.coolOk)
+              return "COOL CPU is active but the max frequency cap is not applied. Click Reapply COOL CPU profile."
+            if (root.cpuMax)
+              return "MAX CPU is not fully applied. Click Reapply MAX CPU profile."
             if (!root.governorOk)
               return "Governor is not powersave. Click Reapply safe CPU profile."
+            if (root.cpuCool)
+              return "COOL CPU EPP is not power. Click Reapply COOL CPU profile."
             return "EPP is not the safe balance_performance. Click Reapply safe CPU profile."
           }
           color: root.urgent
@@ -328,14 +361,14 @@ Panel {
 
         Button {
           width: parent.width
-          visible: root.active && (!root.governorOk || !root.eppOk) && root.helperInstalled
+          visible: root.active && (!root.governorOk || !root.eppOk || (root.cpuCool && (!root.coolOk || !root.coolSupported))) && root.helperInstalled && (!root.cpuCool || root.coolSupported)
           enabled: !root.busy
-          text: "Reapply safe CPU profile"
+          text: root.cpuCool ? "Reapply COOL CPU profile" : (root.cpuMax ? "Reapply MAX CPU profile" : "Reapply safe CPU profile")
           foreground: root.fg
           fontFamily: root.fontFamily
           fontSize: Style.font.bodySmall
           bordered: true
-          onClicked: root.cpuAutoNow()
+          onClicked: root.cpuCool ? root.cpuCoolNow() : (root.cpuMax ? root.cpuMaxNow() : root.cpuAutoNow())
         }
 
         Text {
@@ -502,8 +535,20 @@ Panel {
         InfoPair { label: "Throttle"; value: root.gpuThrottle }
         InfoPair { label: "CPU"; value: root.cpuValue }
         InfoPair { label: "Fans"; value: root.fansValue }
+        InfoPair { label: "SoC"; value: root.socValue; visible: root.socVisible }
         InfoPair { label: "iGPU"; value: root.igpuValue; visible: root.igpuVisible }
         InfoPair { label: "Window"; value: root.windowTitle + (root.windowClass !== "" ? "  (" + root.windowClass + ")" : "") }
+
+        Text {
+          textFormat: Text.PlainText
+          visible: root.socVisible
+          width: parent.width
+          wrapMode: Text.Wrap
+          text: "SoC PPT includes the CPU; it is not iGPU-only power."
+          color: root.muted
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
 
         Button {
           width: parent.width
@@ -539,17 +584,77 @@ Panel {
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: root.showAdvanced && (root.advancedExpanded || root.cpuMax)
+          visible: root.showAdvanced && (root.advancedExpanded || root.cpuMax || root.cpuCool)
 
           Text {
             textFormat: Text.PlainText
             width: parent.width
             wrapMode: Text.Wrap
             visible: !root.helperInstalled
-            text: "The CPU-heavy override needs its narrow systemd/polkit helper. Run `gaming-mode install-helper` in a terminal."
+            text: "The CPU profiles need the narrow systemd/polkit helper. Run `gaming-mode install-helper` in a terminal."
             color: root.muted
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            wrapMode: Text.Wrap
+            visible: root.helperInstalled && !root.coolSupported
+            text: "The installed CPU helper does not support COOL CPU. Reinstall it with `gaming-mode install-helper`."
+            color: root.muted
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            wrapMode: Text.Wrap
+            visible: root.helperInstalled && root.cpuCool
+            text: "COOL CPU active: EPP power + "
+              + (root.current && root.current.cpu_max_freq_mhz !== undefined && root.current.cpu_max_freq_mhz !== null
+                  ? fmt(root.current.cpu_max_freq_mhz, " MHz") : "80% of max")
+              + " max frequency. It frees thermal headroom for the GPU and is restored when game mode ends."
+            color: root.accent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Button {
+            width: parent.width
+            visible: root.helperInstalled && root.cpuCool
+            enabled: !root.busy
+            text: "Disable COOL CPU"
+            foreground: root.fg
+            fontFamily: root.fontFamily
+            fontSize: Style.font.bodySmall
+            bordered: true
+            onClicked: root.cpuAutoNow()
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            wrapMode: Text.Wrap
+            visible: root.helperInstalled && root.coolSupported && !root.cpuCool && !root.cpuMax && !root.cpuConfirm
+            text: "Optional: cap the CPU at 80% of its max frequency and use EPP power. Useful when the GPU is thermal-throttling; trades CPU boost for cooling headroom."
+            color: root.muted
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Button {
+            width: parent.width
+            visible: root.helperInstalled && root.coolSupported && !root.cpuCool && !root.cpuMax && !root.cpuConfirm
+            enabled: !root.busy
+            text: "Enable COOL CPU"
+            foreground: root.fg
+            fontFamily: root.fontFamily
+            fontSize: Style.font.bodySmall
+            bordered: true
+            onClicked: root.cpuCoolNow()
           }
 
           Text {

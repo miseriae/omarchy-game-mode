@@ -1,15 +1,21 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 miseriae
-# Root-owned helper: apply a whitelisted CPU governor/EPP profile.
+# Root-owned helper: apply a whitelisted CPU governor/EPP/max-frequency profile.
 # Installed to /usr/local/lib/gaming-mode/set-cpu-profile by install.sh.
 set -euo pipefail
 
 profile=${1:-}
+max_pct=100
 case "$profile" in
   safe)
     governor=powersave
     epp=balance_performance
+    ;;
+  cool)
+    governor=powersave
+    epp=power
+    max_pct=80
     ;;
   max)
     governor=performance
@@ -53,4 +59,18 @@ if [[ -n $epp ]]; then
   fi
 fi
 
-logger -t gaming-mode "CPU profile $profile (governor=$governor epp=${epp:-unchanged})" 2>/dev/null || true
+# The cool profile caps the boost clock. safe/max/restore reset the cap to the
+# hardware maximum, so switching profiles is always reversible.
+max_files=(/sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq)
+if (( ${#max_files[@]} == 0 )); then
+  max_files=(/sys/devices/system/cpu/cpu*/cpufreq/scaling_max_freq)
+fi
+for file in "${max_files[@]}"; do
+  dir=${file%/scaling_max_freq}
+  hw=$(cat "$dir/cpuinfo_max_freq" 2>/dev/null || true)
+  if [[ -n $hw ]]; then
+    printf '%s\n' "$(( hw * max_pct / 100 ))" > "$file"
+  fi
+done
+
+logger -t gaming-mode "CPU profile $profile (governor=$governor epp=${epp:-unchanged} max=${max_pct}%)" 2>/dev/null || true

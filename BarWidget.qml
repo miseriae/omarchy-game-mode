@@ -8,9 +8,10 @@ import qs.Ui
 
 // Game Mode: a reversible PPD/CPU profile toggle for the Omarchy bar.
 //
-// Default profile: PPD performance + governor powersave + EPP performance.
-// The Advanced CPU override (performance governor) lives in the panel and is
-// disabled until its narrow systemd/polkit helper is installed.
+// Default profile: PPD performance + governor powersave + EPP balance_performance.
+// The optional COOL CPU profile adds EPP power + an 80% max-frequency cap; the
+// Advanced MAX CPU override uses the performance governor. Both live in the
+// panel and need the narrow systemd/polkit helper.
 BarWidget {
   id: root
   moduleName: "io.github.miseriae.game-mode"
@@ -55,13 +56,14 @@ BarWidget {
   readonly property bool autoActive: active && reasons.indexOf("gamemode") >= 0
   readonly property bool manualActive: active && reasons.indexOf("manual") >= 0
   readonly property bool cpuMax: state.cpu_profile === "max"
+  readonly property bool cpuCool: state.cpu_profile === "cool"
   readonly property bool helperInstalled: state.helper !== "absent"
   readonly property bool governorWarning: active && !cpuMax && state.governor !== "" && state.governor !== "powersave"
-  readonly property bool eppWarning: active && !cpuMax && state.epp !== "" && state.epp !== "balance_performance"
+  readonly property bool eppWarning: active && !cpuMax && state.epp !== "" && state.epp !== (cpuCool ? "power" : "balance_performance")
 
   readonly property color activeColor: (cpuMax || governorWarning || eppWarning) ? Color.urgent : Color.accent
   readonly property string barText: {
-    var suffix = cpuMax ? "MAX" : (showLabel && configuredLabel !== "" ? configuredLabel : "")
+    var suffix = cpuMax ? "MAX" : (cpuCool ? "COOL" : (showLabel && configuredLabel !== "" ? configuredLabel : ""))
     if (iconGlyph !== "" && suffix !== "")
       return iconGlyph + " " + suffix
     if (iconGlyph !== "")
@@ -85,6 +87,7 @@ BarWidget {
     if (active && state.helper === "legacy") parts.push("CPU helper outdated")
     if (active && state.helper === "absent") parts.push("CPU helper absent")
     if (cpuMax) parts.push("MAX CPU")
+    if (cpuCool) parts.push("COOL CPU")
     if (onBattery) parts.push("battery")
     if (busy) parts.push("working…")
     if (lastError !== "" && !busy) parts.push("error")
@@ -208,6 +211,10 @@ BarWidget {
 
   function cpuMax() {
     runAction(["cpu", "max", "--allow-battery"])
+  }
+
+  function cpuCoolProfile() {
+    runAction(["cpu", "cool"])
   }
 
   function cpuAuto() {

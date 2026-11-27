@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 [general]
 # amd-pstate-epp: the load-scaling governor is the correct pairing with
-# PPD's EPP=performance. It keeps active game threads boosting while idle
-# cores stop wasting the shared CPU/GPU thermal budget.
+# the safe EPP (balance_performance). It keeps active game threads boosting
+# while idle cores stop wasting the shared CPU/GPU thermal budget.
 desiredgov=powersave
 defaultgov=powersave
 # On this Omarchy/PPD setup GameMode's own cpugovctl is not authorized, so

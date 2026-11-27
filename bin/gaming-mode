@@ -5,11 +5,12 @@
 The default mode is intentionally conservative:
   * PPD profile: performance (platform profile, fans, EPP)
   * CPU governor: powersave (load-scaling; active threads still boost)
-  * CPU profile: auto (the safe governor)
+  * CPU profile: auto (the safe governor/EPP)
   * no MUX, GPU power-limit, PPT, fan-curve, or service-pausing changes
 
 The optional Advanced CPU override switches the governor to performance for a
-session and requires the narrow systemd/polkit helper installed by
+session, and the optional cool profile caps the boost clock for thermal
+headroom. Both require the narrow systemd/polkit helper installed by
 `gaming-mode install-helper`.
 
 Exit codes:
@@ -39,7 +40,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 APP = "gaming-mode"
-VERSION = "0.1.0"
+VERSION = "0.4.0"
 
 PPD_NAME = "net.hadess.PowerProfiles"
 PPD_PATH = "/net/hadess/PowerProfiles"
@@ -47,7 +48,9 @@ PPD_IFACE = "net.hadess.PowerProfiles"
 
 DESIRED_GOVERNOR = "powersave"
 SAFE_EPP = "balance_performance"
-CPU_PROFILES = ("auto", "max")
+COOL_EPP = "power"
+COOL_MAX_PCT = 80
+CPU_PROFILES = ("auto", "cool", "max")
 VALID_REASONS_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 
 HELPER_SCRIPT = Path("/usr/local/lib/gaming-mode/set-governor")
@@ -261,6 +264,24 @@ def epp() -> str:
     return cpu_attr("energy_performance_preference")
 
 
+def cpu_max_freq() -> float | None:
+    value = to_number(cpu_attr("scaling_max_freq"))
+    return value / 1000.0 if value is not None else None
+
+
+def cpu_hw_max_freq() -> float | None:
+    value = to_number(cpu_attr("cpuinfo_max_freq"))
+    return value / 1000.0 if value is not None else None
+
+
+def cool_max_ok() -> bool:
+    current = cpu_max_freq()
+    hw_max = cpu_hw_max_freq()
+    if current is None or hw_max is None:
+        return False
+    return current <= hw_max * COOL_MAX_PCT / 100.0 + 1.0
+
+
 def on_battery() -> bool:
     ac_online = False
     battery_present = False
@@ -310,6 +331,12 @@ def helper_status() -> str:
     return "absent"
 
 
+def helper_cool_available() -> bool:
+    if not profile_helper_available():
+        return False
+    return "cool)" in read_text(HELPER_PROFILE_SCRIPT)
+
+
 def set_governor(gov: str) -> tuple[bool, str]:
     if gov not in ("powersave", "performance"):
         return False, f"invalid governor: {gov}"
@@ -330,7 +357,7 @@ def set_governor(gov: str) -> tuple[bool, str]:
 
 
 def set_cpu_profile(profile: str) -> tuple[bool, str]:
-    if profile not in ("safe", "max", "governor-powersave"):
+    if profile not in ("safe", "cool", "max", "governor-powersave"):
         return False, f"invalid CPU profile: {profile}"
     if not profile_helper_available():
         return False, "CPU profile helper is not installed"
@@ -362,6 +389,14 @@ def apply_max_profile() -> tuple[bool, str]:
     if legacy_helper_available():
         return set_governor("performance")
     return False, "CPU helper is not installed"
+
+
+def apply_cool_profile() -> tuple[bool, str]:
+    if not profile_helper_available():
+        return False, "CPU helper is not installed"
+    if not helper_cool_available():
+        return False, "the installed CPU helper does not support the cool profile"
+    return set_cpu_profile("cool")
 
 
 def restore_governor_profile() -> tuple[bool, str]:
@@ -450,7 +485,11 @@ def load_state() -> dict:
             clean_reasons.append(text)
     state["reasons"] = clean_reasons
     state["active"] = bool(clean_reasons)
-    state["cpu_profile"] = "max" if state.get("cpu_profile") == "max" else "auto"
+    state["cpu_profile"] = (
+        state.get("cpu_profile")
+        if state.get("cpu_profile") in ("cool", "max")
+        else "auto"
+    )
     state["battery"] = bool(state.get("battery"))
     state["governor_managed"] = bool(state.get("governor_managed"))
     state["epp_managed"] = bool(state.get("epp_managed"))
@@ -506,6 +545,25 @@ def _sensor_value(pattern: str, text: str) -> float | None:
     return to_number(match.group(1))
 
 
+def _median_power_w(path: str | Path, samples: int = 5, delay: float = 0.04) -> float | None:
+    """Return a median SoC power sample in watts.
+
+    The amdgpu hwmon ``power1_input`` value is instantaneous and occasionally
+    reports a low glitch. A short median is stable enough for the panel and
+    still reflects the current load.
+    """
+    values: list[float] = []
+    for _ in range(samples):
+        value = to_number(read_text(path))
+        if value is not None:
+            values.append(value / 1_000_000.0)
+        time.sleep(delay)
+    if not values:
+        return None
+    values.sort()
+    return values[len(values) // 2]
+
+
 def thermal_snapshot() -> dict:
     out: dict = {}
 
@@ -549,18 +607,6 @@ def thermal_snapshot() -> dict:
             "cpu_rpm": _sensor_value(r"cpu_fan:\s+([0-9]+)\s*RPM", text),
             "gpu_rpm": _sensor_value(r"gpu_fan:\s+([0-9]+)\s*RPM", text),
         }
-        edge = _sensor_value(r"edge:\s+\+?([0-9.]+)\s*°C", text)
-        if edge is not None:
-            out["igpu_temp_c"] = edge
-        # The "PPT" line belongs to amdgpu-pci-0800, not k10temp. Keep it
-        # attached to the iGPU so the panel never labels iGPU power as CPU power.
-        igpu_ppt = _sensor_value(r"PPT:\s+([0-9.]+)\s*W", text)
-        if igpu_ppt is not None:
-            out["igpu_ppt_w"] = igpu_ppt
-        igpu_sclk = _sensor_value(r"sclk:\s+([0-9.]+)\s*GHz", text)
-        if igpu_sclk is not None:
-            out["igpu_sclk_mhz"] = igpu_sclk * 1000.0
-
     for card in glob.glob("/sys/class/drm/card[0-9]*"):
         if not re.fullmatch(r"card\d+", os.path.basename(card)):
             continue
@@ -569,6 +615,22 @@ def thermal_snapshot() -> dict:
         busy = read_text(os.path.join(card, "device", "gpu_busy_percent"))
         if busy:
             out["igpu_busy_percent"] = to_number(busy)
+
+        # The amdgpu hwmon "PPT" sensor is SoC power. The kernel documents
+        # power1_* on APUs as including the CPU, not as iGPU-only power.
+        # Use soc_* names so no panel can label it as iGPU-only power.
+        for hwmon in glob.glob(os.path.join(card, "device", "hwmon", "hwmon*")):
+            if read_text(os.path.join(hwmon, "name")) != "amdgpu":
+                continue
+            power = _median_power_w(os.path.join(hwmon, "power1_input"))
+            if power is not None:
+                out["soc_ppt_w"] = power
+            edge = to_number(read_text(os.path.join(hwmon, "temp1_input")))
+            if edge is not None:
+                out["soc_edge_c"] = edge / 1000.0
+            sclk = to_number(read_text(os.path.join(hwmon, "freq1_input")))
+            if sclk is not None:
+                out["igpu_sclk_mhz"] = sclk / 1_000_000.0
 
     proc = run(["hyprctl", "clients", "-j"], 1.5)
     window = None
@@ -608,15 +670,31 @@ def status_payload(thermal: bool = False) -> dict:
     active = bool(state.get("active"))
     cpu_profile = state.get("cpu_profile", "auto")
     desired = "performance" if cpu_profile == "max" else DESIRED_GOVERNOR
+    current_max = cpu_max_freq()
+    hw_max = cpu_hw_max_freq()
+    cool_limit = hw_max * COOL_MAX_PCT / 100.0 if hw_max is not None else None
+    cool_supported = helper_cool_available()
 
     if not active:
         epp_ok = True
+        cool_ok = True
     elif cpu_profile == "max":
         epp_ok = energy_pref == "performance"
+        cool_ok = True
+    elif cpu_profile == "cool":
+        epp_ok = helper == "installed" and energy_pref == COOL_EPP
+        cool_ok = (
+            helper == "installed"
+            and current_max is not None
+            and cool_limit is not None
+            and current_max <= cool_limit + 1.0
+        )
     elif helper == "installed":
         epp_ok = energy_pref == SAFE_EPP
+        cool_ok = True
     else:
         epp_ok = False
+        cool_ok = True
 
     payload = {
         "version": state.get("version", 1),
@@ -629,6 +707,10 @@ def status_payload(thermal: bool = False) -> dict:
         "epp": energy_pref,
         "battery": battery,
         "cpu_profile": cpu_profile,
+        "cpu_max_freq_mhz": current_max,
+        "cpu_max_freq_limit_mhz": cool_limit,
+        "cool_ok": cool_ok,
+        "cool_supported": cool_supported,
         "helper": helper,
         "governor_managed": bool(state.get("governor_managed", False)),
         "epp_managed": bool(state.get("epp_managed", False)),
@@ -664,9 +746,14 @@ def format_status(payload: dict) -> str:
             payload.get("epp") or "?",
             "" if payload.get("epp_ok") else "  [WARNING]",
         ),
-        "CPU profile: %s; helper: %s; battery: %s"
+        "CPU profile: %s%s; helper: %s; battery: %s"
         % (
             payload.get("cpu_profile") or "?",
+            (
+                "  (max %s MHz)" % _fmt(payload.get("cpu_max_freq_mhz"))
+                if payload.get("cpu_profile") == "cool"
+                else ""
+            ),
             payload.get("helper") or "?",
             "yes" if payload.get("battery") else "no",
         ),
@@ -703,13 +790,19 @@ def format_status(payload: dict) -> str:
             )
         )
 
+    soc_parts = []
+    if payload.get("soc_ppt_w") is not None:
+        soc_parts.append(
+            "PPT %s W (includes CPU)" % _fmt(payload.get("soc_ppt_w"))
+        )
+    if payload.get("soc_edge_c") is not None:
+        soc_parts.append("edge %s C" % _fmt(payload.get("soc_edge_c")))
+    if soc_parts:
+        lines.append("SoC: " + ", ".join(soc_parts))
+
     igpu_parts = []
     if payload.get("igpu_busy_percent") is not None:
         igpu_parts.append("busy %s%%" % _fmt(payload.get("igpu_busy_percent")))
-    if payload.get("igpu_temp_c") is not None:
-        igpu_parts.append(_fmt(payload.get("igpu_temp_c")) + " C")
-    if payload.get("igpu_ppt_w") is not None:
-        igpu_parts.append(_fmt(payload.get("igpu_ppt_w")) + " W")
     if payload.get("igpu_sclk_mhz") is not None:
         igpu_parts.append(_fmt(payload.get("igpu_sclk_mhz")) + " MHz")
     if igpu_parts:
@@ -768,11 +861,21 @@ def _activate(reason: str, allow_battery: bool) -> int:
 
             # Adding a reason is also a good moment to self-heal if the helper
             # was installed after the session started or the profile drifted.
-            profile = "max" if state.get("cpu_profile") == "max" else "safe"
+            profile = state.get("cpu_profile")
+            if profile not in ("cool", "max"):
+                profile = "safe"
             desired_governor = "performance" if profile == "max" else DESIRED_GOVERNOR
-            desired_epp = "performance" if profile == "max" else SAFE_EPP
+            desired_epp = (
+                "performance"
+                if profile == "max"
+                else COOL_EPP if profile == "cool" else SAFE_EPP
+            )
             if profile_helper_available():
-                if governor() != desired_governor or epp() != desired_epp:
+                if (
+                    governor() != desired_governor
+                    or epp() != desired_epp
+                    or (profile == "cool" and not cool_max_ok())
+                ):
                     ok, error = set_cpu_profile(profile)
                     if ok:
                         state["governor_managed"] = True
@@ -922,7 +1025,7 @@ def _deactivate(force: bool, reason: str | None, quiet: bool = False) -> int:
         if (
             state.get("governor_managed")
             or state.get("epp_managed")
-            or state.get("cpu_profile") == "max"
+            or state.get("cpu_profile") in ("cool", "max")
             or governor() == "performance"
         ):
             if helper_available():
@@ -962,6 +1065,34 @@ def _set_cpu_profile(mode: str, allow_battery: bool) -> int:
         if not state["active"]:
             print("Game mode must be active before changing the CPU profile.", file=sys.stderr)
             return 4
+
+        if mode == "cool":
+            ok, error = apply_cool_profile()
+            if not ok:
+                if "not installed" in error or "does not support" in error:
+                    print(
+                        "The COOL CPU profile needs the current CPU helper. "
+                        "Run `gaming-mode install-helper` in a terminal.",
+                        file=sys.stderr,
+                    )
+                    return 5
+                print(f"Could not set the COOL CPU profile: {error}", file=sys.stderr)
+                return 4
+
+            state.update(
+                {
+                    "cpu_profile": "cool",
+                    "governor_managed": True,
+                    "epp_managed": True,
+                    "governor": governor(),
+                    "epp": epp(),
+                    "helper": helper_status(),
+                }
+            )
+            save_state(state)
+            ipc_refresh()
+            print("CPU profile cool (powersave governor, EPP power, 80% max frequency).")
+            return 0
 
         if mode == "max":
             if on_battery() and not allow_battery:
@@ -1150,7 +1281,7 @@ def build_parser() -> argparse.ArgumentParser:
     toggle.add_argument("--allow-battery", action="store_true")
     toggle.set_defaults(func=cmd_toggle)
 
-    cpu = sub.add_parser("cpu", help="set the session CPU governor profile")
+    cpu = sub.add_parser("cpu", help="set the session CPU profile (auto, cool, max)")
     cpu.add_argument("mode", choices=CPU_PROFILES)
     cpu.add_argument("--allow-battery", action="store_true")
     cpu.set_defaults(func=cmd_cpu)

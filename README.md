@@ -16,29 +16,42 @@ all-core frequency pin but still lets the active threads boost. EPP remains the
 dominant knob; the panel shows the actual governor and EPP, and the Advanced
 override is available for CPU-bound games.
 
+For thermally limited laptops there is also an optional **COOL CPU** profile:
+governor `powersave`, EPP `power`, and an 80% cap on the hardware maximum
+frequency (about 4.25 GHz on the 7940HX). It is session-only and reversible.
+
 > **CPU helper note:** on this Omarchy/PPD setup, PPD `performance` sets the CPU
 > governor to `performance`, and Feral GameMode's `cpugovctl` is not authorized
-> to change it. The narrow CPU helper is therefore required for the safe
-> `powersave` + EPP `balance_performance` profile, not just for the Advanced
-> override. The widget itself never runs `sudo`; you install the helper
-> explicitly in a terminal.
+> to change it. The narrow CPU helper is therefore required for the safe and
+> cool profiles, not just for the Advanced override. The widget itself never
+> runs `sudo`; you install the helper explicitly in a terminal.
 
 ## Features
 
 - Bar icon and popup panel: state, reasons, PPD profile, governor, EPP,
-  GPU/CPU temperatures, throttling, active fullscreen game, and fan RPM.
+  GPU/CPU temperatures, SoC power/edge temperature, iGPU busy/clock,
+  throttling, active fullscreen game, and fan RPM.
 - Manual toggle plus automatic enter/exit through Feral GameMode's custom
   hooks. Keybind for games launched without `gamemoderun`.
 - Battery confirmation: enabling game mode manually on battery requires
   confirmation.
-- Collapsed Advanced section with an explicit, session-only governor/EPP
-  performance override. Off by default, requires confirmation, and is restored
-  on exit.
+- Collapsed Advanced section with a session-only COOL CPU profile (EPP
+  `power` + 80% max frequency) and a performance-governor MAX CPU override.
+  Both are off by default and restored on exit; MAX CPU requires confirmation.
 - Event-driven updates: the service writes state and pushes an Omarchy shell
   IPC refresh. The bar does not poll `nvidia-smi`; thermal data is read only
   when the panel opens.
 - No MUX, GPU power-limit, PPT, fan-curve, or background-service changes.
 - No network access, telemetry, accounts, or remote code execution.
+
+## Telemetry
+
+The panel reads the amdgpu `PPT` hwmon sensor and labels it **SoC PPT**. On an
+APU the kernel documents that value as SoC power **including the CPU**, not
+iGPU-only power. The iGPU row therefore shows only busy percentage and sclk;
+the SoC row shows the package power and the amdgpu edge temperature. The
+instantaneous value can occasionally glitch low, so the service takes a short
+median. Treat it as a trend rather than a precise power measurement.
 
 ## Requirements
 
@@ -46,15 +59,15 @@ override is available for CPU-bound games.
 - Python 3 (the user-level service)
 - `power-profiles-daemon` (PPD)
 - A systemd user session and `polkit`
-- An `amd-pstate-epp` CPU for the safe EPP profile; on a CPU without EPP the
-  helper sets the governor only and the panel reports an EPP warning
+- An `amd-pstate-epp` CPU for the safe/cool EPP profiles; on a CPU without EPP
+  the helper sets the governor and max-frequency cap, and the panel reports an
+  EPP warning
 - Feral GameMode (`gamemode`) — optional, for automatic enter/exit; the widget
   and keybind work without it
 - `nvidia-smi` — optional, for NVIDIA GPU telemetry
 - `lm_sensors` — optional, for CPU/fan telemetry
-- The narrow root CPU helper — required for the safe `powersave` +
-  EPP `balance_performance` profile and the Advanced override; installed
-  explicitly by the user
+- The narrow root CPU helper — required for the safe/cool profiles and the
+  Advanced override; installed explicitly by the user
 
 The service uses `busctl`/`powerprofilesctl`, `hyprctl`, `systemctl`, and
 `notify-send`, all standard on Omarchy.
@@ -72,7 +85,7 @@ gamemode.ini.in                   portable GameMode config template
 systemd/gaming-mode-recover.service
 helper/
   set-governor                    root-owned governor helper (legacy)
-  set-cpu-profile                 root-owned governor/EPP profile helper
+  set-cpu-profile                 root-owned governor/EPP/max-frequency helper
   gaming-mode-governor@.service
   gaming-mode-cpu-profile@.service
   49-gaming-mode-governor.rules
@@ -128,8 +141,8 @@ o.bind("SUPER + SHIFT + F12", "Toggle game mode", os.getenv("HOME") .. "/.local/
 
 ### 4. Install the CPU helper
 
-The safe `powersave` + EPP `balance_performance` profile requires the narrow
-root helper. Run this in a terminal and enter your password once:
+The safe and cool profiles require the narrow root helper. Run this in a
+terminal and enter your password once:
 
 ```sh
 gaming-mode install-helper
@@ -163,17 +176,39 @@ open the Game Mode panel and click **Reapply safe CPU profile**.
 The helper applies the CPU profile:
 
 - **safe:** governor `powersave`, EPP `balance_performance`
+- **cool:** governor `powersave`, EPP `power`, max frequency 80% of the
+  hardware maximum
 - **max:** governor `performance`, EPP `performance` (Advanced override)
-- **governor-powersave:** governor only; the PPD baseline decides EPP on exit
+- **governor-powersave:** governor only; the PPD baseline decides EPP on exit;
+  resets the max-frequency cap
 
-`cpu auto` applies **safe**; `cpu max` applies **max**. If the helper was
-installed before 0.3.0, re-run `gaming-mode install-helper`; the panel reports
-`helper legacy` and an EPP warning until it is updated.
+`cpu auto` applies **safe**; `cpu cool` applies **cool**; `cpu max` applies
+**max**. A helper installed before 0.3.0 cannot set EPP; one installed before
+0.4.0 cannot apply the COOL CPU cap. Re-run `gaming-mode install-helper` in
+either case.
 
-The panel shows the actual governor and EPP and warns if either is not the safe
-profile. The Advanced section shows `MAX CPU` while the performance profile is
-active and requires a second confirmation. On battery it also requires
-confirmation.
+The panel shows the actual governor and EPP and warns if either is not the
+expected value for the active profile. It shows `COOL CPU` for the 80% cap and
+`MAX CPU` for the performance override. MAX CPU requires a second confirmation;
+on battery it also requires confirmation.
+
+#### COOL CPU profile
+
+The cool profile targets thermally limited hybrid laptops where the CPU and GPU
+share a heatsink. It trades some CPU boost for cooling headroom:
+
+```sh
+gaming-mode cpu cool
+```
+
+It is session-only. `gaming-mode cpu auto` restores the safe profile and the
+hardware maximum frequency; turning game mode off or uninstalling the helper
+also resets the cap.
+
+On a G713PV (Ryzen 9 7940HX + RTX 4060), a 4.2 GHz test cap (the profile uses
+80%, about 4.25 GHz) dropped CPU Tctl from ~96 °C to ~82 °C and let the GPU hold
+2460 MHz / 89–98 W without `SW thermal` throttling. The game was GPU-bound, so
+the cap did not reduce FPS. Results will vary with the game and chassis.
 
 ### 5. Confirm the bar widget
 
@@ -192,6 +227,7 @@ gaming-mode off --reason manual
 gaming-mode toggle --reason manual
 gaming-mode status
 gaming-mode status --json --thermal
+gaming-mode cpu cool                  # EPP power + 80% max frequency
 gaming-mode cpu max --allow-battery   # Advanced helper required
 gaming-mode cpu auto
 gaming-mode recover
@@ -227,10 +263,10 @@ Left click toggles manual mode when no game is active, and opens the panel when
 GameMode already activated automatically. Middle click refreshes. Right click
 opens the panel.
 
-The panel shows the actual governor and EPP and warns if either is not
-`powersave` / `balance_performance`. The Advanced section shows `MAX CPU` while
-the performance governor/EPP is active and requires a second confirmation. On
-battery it also requires confirmation.
+The panel shows the actual governor and EPP for the active profile. The
+Advanced section offers COOL CPU (EPP `power` + 80% max frequency) and MAX CPU
+(performance governor/EPP, confirmation required). Both are session-only. The
+bar label shows `COOL` or `MAX` while those profiles are active.
 
 ## Permissions and security
 
@@ -246,9 +282,10 @@ battery it also requires confirmation.
 - The root helper is separate and explicit. It is a root-owned script plus
   oneshot systemd units and a polkit rule; no sudoers entry, no long-running
   daemon, and no automatic installation. It cannot be edited by the user.
-- The safe governor/EPP profile is session-scoped. Turning game mode off
-  restores the PPD baseline and the `powersave` governor; `uninstall-helper`
-  restores the governor before removing the helper files.
+- The safe/cool profiles are session-scoped. Turning game mode off restores the
+  PPD baseline and the `powersave` governor; the helper also resets any COOL CPU
+  max-frequency cap. `uninstall-helper` restores the governor and cap before
+  removing the helper files.
 - No user configuration is overwritten without an explicit command: the helper
   install and the `install-user.sh` config write are both user-initiated, and
   an existing `gamemode.ini` is backed up.
@@ -263,7 +300,7 @@ battery it also requires confirmation.
 ## Marketplace metadata
 
 - Plugin ID: `io.github.miseriae.game-mode`
-- Version: `0.3.0`
+- Version: `0.4.0`
 - Category: `System`
 - Tags: `bar`, `games`, `power-management`
 - Preview: `preview.png`
@@ -282,9 +319,15 @@ GameMode hook will then not fire).
 
 ### The panel says “helper legacy” or shows an EPP warning
 
-Re-run `gaming-mode install-helper` in a terminal. The helper from before 0.3.0
-can set the governor but not EPP. After installing, use `gaming-mode cpu auto`
-or the panel's **Reapply safe CPU profile** button.
+Re-run `gaming-mode install-helper` in a terminal. A helper from before 0.3.0
+can set the governor but not EPP; one from before 0.4.0 cannot apply the COOL
+CPU cap. After installing, use `gaming-mode cpu auto` or
+`gaming-mode cpu cool`, or the panel's **Reapply** button.
+
+### COOL CPU is missing or says the helper does not support it
+
+The installed helper predates 0.4.0. Re-run `gaming-mode install-helper`, then
+`gaming-mode cpu cool` or use the panel's **Enable COOL CPU** button.
 
 ### `gaming-mode cpu auto` says game mode must be active
 
@@ -296,7 +339,7 @@ next game start.
 
 ```sh
 gaming-mode off --force
-gaming-mode uninstall-helper      # if installed; restores powersave first
+gaming-mode uninstall-helper      # if installed; restores powersave and the COOL cap
 
 omarchy plugin disable io.github.miseriae.game-mode
 omarchy plugin remove io.github.miseriae.game-mode
