@@ -1,0 +1,31 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 miseriae
+# Root-owned helper: set a whitelisted CPU scaling governor on every policy.
+# Installed to /usr/local/lib/gaming-mode/set-governor by install.sh.
+set -euo pipefail
+
+gov=${1:-}
+case "$gov" in
+  powersave|performance) ;;
+  *)
+    echo "invalid governor: $gov" >&2
+    exit 2
+    ;;
+esac
+
+shopt -s nullglob
+files=(/sys/devices/system/cpu/cpufreq/policy*/scaling_governor)
+if (( ${#files[@]} == 0 )); then
+  files=(/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor)
+fi
+if (( ${#files[@]} == 0 )); then
+  echo "no CPU scaling_governor files found" >&2
+  exit 1
+fi
+
+for file in "${files[@]}"; do
+  printf '%s\n' "$gov" > "$file"
+done
+
+logger -t gaming-mode "CPU governor set to $gov" 2>/dev/null || true

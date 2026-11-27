@@ -1,0 +1,1031 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""gaming-mode — a small, reversible game-mode controller for Omarchy.
+
+The default mode is intentionally conservative:
+  * PPD profile: performance (platform profile, fans, EPP)
+  * CPU governor: powersave (load-scaling; active threads still boost)
+  * CPU profile: auto (the safe governor)
+  * no MUX, GPU power-limit, PPT, fan-curve, or service-pausing changes
+
+The optional Advanced CPU override switches the governor to performance for a
+session and requires the narrow systemd/polkit helper installed by
+`gaming-mode install-helper`.
+
+Exit codes:
+  0  success
+  2  usage
+  3  battery confirmation required
+  4  a profile/governor action failed
+  5  privileged helper not installed
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import glob
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+APP = "gaming-mode"
+VERSION = "0.1.0"
+
+PPD_NAME = "net.hadess.PowerProfiles"
+PPD_PATH = "/net/hadess/PowerProfiles"
+PPD_IFACE = "net.hadess.PowerProfiles"
+
+DESIRED_GOVERNOR = "powersave"
+CPU_PROFILES = ("auto", "max")
+VALID_REASONS_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+
+HELPER_SCRIPT = Path("/usr/local/lib/gaming-mode/set-governor")
+HELPER_UNIT = Path("/etc/systemd/system/gaming-mode-governor@.service")
+HELPER_RULE = Path("/etc/polkit-1/rules.d/49-gaming-mode-governor.rules")
+
+THROTTLE_BITS = (
+    (0x0001, "GPU idle"),
+    (0x0002, "application clocks"),
+    (0x0004, "SW power cap"),
+    (0x0008, "HW slowdown"),
+    (0x0010, "sync boost"),
+    (0x0020, "SW thermal"),
+    (0x0040, "HW thermal"),
+    (0x0080, "HW power brake"),
+    (0x0100, "display clock"),
+)
+
+_logger: logging.Logger | None = None
+
+
+# ---------------------------------------------------------------------------
+# paths / logging
+
+
+def state_dir() -> Path:
+    base = os.environ.get("XDG_STATE_HOME")
+    if not base:
+        base = os.path.join(os.path.expanduser("~"), ".local", "state")
+    return Path(base) / APP
+
+
+def state_file() -> Path:
+    return state_dir() / "state.json"
+
+
+def lock_file() -> Path:
+    return state_dir() / "state.lock"
+
+
+def log_file() -> Path:
+    return state_dir() / "gaming-mode.log"
+
+
+def ensure_state_dir() -> Path:
+    d = state_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(d, 0o700)
+    except OSError:
+        pass
+    return d
+
+
+def log() -> logging.Logger:
+    global _logger
+    if _logger is not None:
+        return _logger
+
+    ensure_state_dir()
+    logger = logging.getLogger(APP)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+
+    try:
+        handler = RotatingFileHandler(
+            log_file(), maxBytes=256 * 1024, backupCount=2, encoding="utf-8"
+        )
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        handler.setLevel(logging.INFO)
+        logger.addHandler(handler)
+        try:
+            os.chmod(log_file(), 0o600)
+        except OSError:
+            pass
+    except OSError:
+        pass
+
+    stderr = logging.StreamHandler(sys.stderr)
+    stderr.setLevel(logging.WARNING)
+    stderr.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+    logger.addHandler(stderr)
+
+    _logger = logger
+    return logger
+
+
+# ---------------------------------------------------------------------------
+# small helpers
+
+
+def run(cmd: list[str], timeout: float = 3.0) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except FileNotFoundError as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", str(exc))
+    except subprocess.TimeoutExpired as exc:
+        return subprocess.CompletedProcess(cmd, 124, "", str(exc))
+    except OSError as exc:
+        return subprocess.CompletedProcess(cmd, 126, "", str(exc))
+
+
+def read_text(path: str | Path) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def read_first(paths: list[str]) -> str:
+    for path in paths:
+        value = read_text(path)
+        if value:
+            return value
+    return ""
+
+
+def to_number(value: str) -> float | None:
+    try:
+        text = str(value).strip()
+        if text in ("", "N/A", "[N/A]", "Not Supported"):
+            return None
+        return float(text)
+    except (TypeError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------------------
+# PPD / CPU / battery
+
+
+def ppd_get() -> str:
+    """Read the active profile straight from the PPD daemon when possible."""
+    proc = run(
+        [
+            "busctl",
+            "--json=short",
+            "get-property",
+            PPD_NAME,
+            PPD_PATH,
+            PPD_IFACE,
+            "ActiveProfile",
+        ],
+        2.0,
+    )
+    if proc.returncode == 0 and proc.stdout.strip():
+        try:
+            data = json.loads(proc.stdout).get("data")
+            if isinstance(data, str) and data.strip():
+                return data.strip()
+        except (ValueError, AttributeError):
+            pass
+
+    proc = run(["powerprofilesctl", "get"], 3.0)
+    if proc.returncode == 0 and proc.stdout.strip():
+        return proc.stdout.strip()
+    return ""
+
+
+def ppd_set(profile: str) -> bool:
+    """Set PPD without spawning the Python powerprofilesctl wrapper by default."""
+    proc = run(
+        [
+            "busctl",
+            "set-property",
+            PPD_NAME,
+            PPD_PATH,
+            PPD_IFACE,
+            "ActiveProfile",
+            "s",
+            profile,
+        ],
+        3.0,
+    )
+    if proc.returncode == 0:
+        return True
+
+    detail = (proc.stderr or proc.stdout).strip()
+    if detail:
+        log().warning("busctl could not set PPD profile %s: %s", profile, detail)
+
+    proc = run(["powerprofilesctl", "set", profile], 5.0)
+    if proc.returncode == 0:
+        return True
+    log().error(
+        "failed to set PPD profile %s: %s",
+        profile,
+        (proc.stderr or proc.stdout).strip(),
+    )
+    return False
+
+
+def cpu_attr(name: str) -> str:
+    return read_first(
+        [
+            f"/sys/devices/system/cpu/cpu0/cpufreq/{name}",
+            f"/sys/devices/system/cpu/cpufreq/policy0/{name}",
+        ]
+    )
+
+
+def governor() -> str:
+    return cpu_attr("scaling_governor")
+
+
+def epp() -> str:
+    return cpu_attr("energy_performance_preference")
+
+
+def on_battery() -> bool:
+    ac_online = False
+    battery_present = False
+    for entry in glob.glob("/sys/class/power_supply/*"):
+        try:
+            kind = Path(entry, "type").read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if kind == "Battery":
+            battery_present = True
+        elif kind in ("Mains", "USB"):
+            try:
+                if Path(entry, "online").read_text(encoding="utf-8").strip() == "1":
+                    ac_online = True
+            except OSError:
+                pass
+    return battery_present and not ac_online
+
+
+def helper_available() -> bool:
+    return (
+        HELPER_SCRIPT.is_file()
+        and os.access(HELPER_SCRIPT, os.X_OK)
+        and HELPER_UNIT.is_file()
+        and HELPER_RULE.is_file()
+    )
+
+
+def helper_status() -> str:
+    return "installed" if helper_available() else "absent"
+
+
+def set_governor(gov: str) -> tuple[bool, str]:
+    if gov not in ("powersave", "performance"):
+        return False, f"invalid governor: {gov}"
+    if not helper_available():
+        return False, "CPU governor helper is not installed"
+    proc = run(
+        [
+            "systemctl",
+            "start",
+            "--no-ask-password",
+            f"gaming-mode-governor@{gov}.service",
+        ],
+        5.0,
+    )
+    if proc.returncode == 0:
+        return True, ""
+    return False, (proc.stderr or proc.stdout).strip() or "systemctl start failed"
+
+
+# ---------------------------------------------------------------------------
+# notifications / shell IPC
+
+
+def notify(title: str, body: str) -> None:
+    if shutil.which("notify-send") is None:
+        return
+    try:
+        subprocess.Popen(
+            ["notify-send", "-a", "Game Mode", "-t", "5000", title, body],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
+
+
+def ipc_refresh() -> None:
+    binary = shutil.which("omarchy-shell")
+    if binary is None:
+        fallback = "/usr/share/omarchy/bin/omarchy-shell"
+        if os.path.exists(fallback):
+            binary = fallback
+    if binary is None:
+        return
+    try:
+        subprocess.Popen(
+            [binary, "-q", "miseriae.game-mode", "refresh"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# state
+
+
+def default_state() -> dict:
+    return {
+        "version": 1,
+        "active": False,
+        "reasons": [],
+        "ppd": "",
+        "baseline": "",
+        "governor": "",
+        "epp": "",
+        "battery": False,
+        "cpu_profile": "auto",
+        "helper": "absent",
+        "governor_managed": False,
+        "updated": 0,
+    }
+
+
+def load_state() -> dict:
+    state = default_state()
+    try:
+        parsed = json.loads(state_file().read_text(encoding="utf-8"))
+        if isinstance(parsed, dict):
+            state.update(parsed)
+    except (OSError, ValueError):
+        pass
+
+    reasons = state.get("reasons")
+    if not isinstance(reasons, list):
+        reasons = []
+    clean_reasons = []
+    for reason in reasons:
+        text = str(reason)
+        if VALID_REASONS_RE.fullmatch(text) and text not in clean_reasons:
+            clean_reasons.append(text)
+    state["reasons"] = clean_reasons
+    state["active"] = bool(clean_reasons)
+    state["cpu_profile"] = "max" if state.get("cpu_profile") == "max" else "auto"
+    state["battery"] = bool(state.get("battery"))
+    state["governor_managed"] = bool(state.get("governor_managed"))
+    return state
+
+
+def save_state(state: dict) -> None:
+    ensure_state_dir()
+    state = dict(state)
+    state["version"] = 1
+    state["active"] = bool(state.get("reasons"))
+    state["updated"] = int(time.time())
+
+    fd, tmp = tempfile.mkstemp(prefix=".state.", dir=state_dir())
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(state, handle, separators=(",", ":"), sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, state_file())
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+@contextlib.contextmanager
+def locked():
+    ensure_state_dir()
+    with open(lock_file(), "a+", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+# ---------------------------------------------------------------------------
+# live status
+
+
+def decode_throttle(value: int) -> list[str]:
+    return [name for bit, name in THROTTLE_BITS if value & bit]
+
+
+def _sensor_value(pattern: str, text: str) -> float | None:
+    match = re.search(pattern, text)
+    if not match:
+        return None
+    return to_number(match.group(1))
+
+
+def thermal_snapshot() -> dict:
+    out: dict = {}
+
+    proc = run(
+        [
+            "nvidia-smi",
+            "--query-gpu=name,utilization.gpu,power.draw,clocks.sm,temperature.gpu,"
+            "memory.used,memory.total,clocks_throttle_reasons.active",
+            "--format=csv,noheader,nounits",
+        ],
+        2.0,
+    )
+    if proc.returncode == 0 and proc.stdout.strip():
+        parts = [part.strip() for part in proc.stdout.strip().splitlines()[0].split(",")]
+        if len(parts) >= 8:
+            try:
+                throttle_hex = int(parts[7], 16)
+            except ValueError:
+                throttle_hex = 0
+            out["gpu"] = {
+                "name": parts[0],
+                "util_percent": to_number(parts[1]),
+                "power_w": to_number(parts[2]),
+                "clock_mhz": to_number(parts[3]),
+                "temp_c": to_number(parts[4]),
+                "memory_used_mib": to_number(parts[5]),
+                "memory_total_mib": to_number(parts[6]),
+                "throttle_hex": parts[7],
+                "throttle": decode_throttle(throttle_hex),
+            }
+
+    proc = run(["sensors"], 2.0)
+    if proc.returncode == 0 and proc.stdout.strip():
+        text = proc.stdout
+        out["cpu"] = {
+            "tctl_c": _sensor_value(r"Tctl:\s+\+?([0-9.]+)\s*°C", text),
+            "tccd1_c": _sensor_value(r"Tccd1:\s+\+?([0-9.]+)\s*°C", text),
+            "tccd2_c": _sensor_value(r"Tccd2:\s+\+?([0-9.]+)\s*°C", text),
+            "ppt_w": _sensor_value(r"PPT:\s+([0-9.]+)\s*W", text),
+        }
+        out["fans"] = {
+            "cpu_rpm": _sensor_value(r"cpu_fan:\s+([0-9]+)\s*RPM", text),
+            "gpu_rpm": _sensor_value(r"gpu_fan:\s+([0-9]+)\s*RPM", text),
+        }
+        edge = _sensor_value(r"edge:\s+\+?([0-9.]+)\s*°C", text)
+        if edge is not None:
+            out["igpu_temp_c"] = edge
+
+    for card in glob.glob("/sys/class/drm/card[0-9]*"):
+        if not re.fullmatch(r"card\d+", os.path.basename(card)):
+            continue
+        if read_text(os.path.join(card, "device", "vendor")) != "0x1002":
+            continue
+        busy = read_text(os.path.join(card, "device", "gpu_busy_percent"))
+        if busy:
+            out["igpu_busy_percent"] = to_number(busy)
+
+    proc = run(["hyprctl", "clients", "-j"], 1.5)
+    window = None
+    if proc.returncode == 0 and proc.stdout.strip():
+        try:
+            clients = json.loads(proc.stdout)
+            if isinstance(clients, list):
+                fullscreen = [
+                    client
+                    for client in clients
+                    if isinstance(client, dict)
+                    and (client.get("fullscreen") == 2 or client.get("fullscreenClient") == 2)
+                ]
+                if fullscreen:
+                    window = fullscreen[0]
+        except ValueError:
+            pass
+
+    if window is None:
+        proc = run(["hyprctl", "activewindow", "-j"], 1.0)
+        if proc.returncode == 0 and proc.stdout.strip():
+            try:
+                candidate = json.loads(proc.stdout)
+                if isinstance(candidate, dict) and candidate.get("title"):
+                    window = candidate
+            except ValueError:
+                pass
+
+    if window:
+        out["window"] = {
+            "class": str(window.get("class", "")),
+            "title": str(window.get("title", "")),
+            "fullscreen": window.get("fullscreen", 0),
+            "monitor": window.get("monitor", ""),
+        }
+
+    return out
+
+
+def status_payload(thermal: bool = False) -> dict:
+    state = load_state()
+    actual = ppd_get()
+    gov = governor()
+    energy_pref = epp()
+    battery = on_battery()
+    helper = helper_status()
+    active = bool(state.get("active"))
+    desired = "performance" if state.get("cpu_profile") == "max" else DESIRED_GOVERNOR
+
+    payload = {
+        "version": state.get("version", 1),
+        "active": active,
+        "reasons": state.get("reasons", []),
+        "ppd": actual,
+        "ppd_set": state.get("ppd", ""),
+        "baseline": state.get("baseline", ""),
+        "governor": gov,
+        "epp": energy_pref,
+        "battery": battery,
+        "cpu_profile": state.get("cpu_profile", "auto"),
+        "helper": helper,
+        "governor_managed": bool(state.get("governor_managed", False)),
+        "governor_ok": (not active) or (gov == desired),
+        "ppd_ok": (not active)
+        or (not state.get("ppd"))
+        or (actual == state.get("ppd")),
+        "updated": state.get("updated", 0),
+    }
+    if thermal:
+        payload.update(thermal_snapshot())
+    return payload
+
+
+def format_status(payload: dict) -> str:
+    reasons = ", ".join(payload.get("reasons") or []) or "none"
+    lines = [
+        f"Game Mode: {'ON' if payload.get('active') else 'OFF'} ({reasons})",
+        "PPD: %s%s"
+        % (
+            payload.get("ppd") or "?",
+            (
+                f" (set {payload.get('ppd_set')}, baseline {payload.get('baseline')})"
+                if payload.get("baseline")
+                else ""
+            ),
+        ),
+        "Governor: %s%s; EPP: %s"
+        % (
+            payload.get("governor") or "?",
+            "" if payload.get("governor_ok") else "  [WARNING]",
+            payload.get("epp") or "?",
+        ),
+        "CPU profile: %s; helper: %s; battery: %s"
+        % (
+            payload.get("cpu_profile") or "?",
+            payload.get("helper") or "?",
+            "yes" if payload.get("battery") else "no",
+        ),
+    ]
+
+    gpu = payload.get("gpu")
+    if gpu:
+        throttle = ", ".join(gpu.get("throttle") or []) or "none"
+        lines.append(
+            "GPU: %s%% %s C %s W %s MHz; throttle: %s"
+            % (
+                _fmt(gpu.get("util_percent")),
+                _fmt(gpu.get("temp_c")),
+                _fmt(gpu.get("power_w")),
+                _fmt(gpu.get("clock_mhz")),
+                throttle,
+            )
+        )
+
+    cpu = payload.get("cpu")
+    if cpu:
+        lines.append(
+            "CPU: Tctl %s C, CCD %s/%s C, PPT %s W"
+            % (
+                _fmt(cpu.get("tctl_c")),
+                _fmt(cpu.get("tccd1_c")),
+                _fmt(cpu.get("tccd2_c")),
+                _fmt(cpu.get("ppt_w")),
+            )
+        )
+
+    fans = payload.get("fans")
+    if fans:
+        lines.append(
+            "Fans: CPU %s RPM, GPU %s RPM"
+            % (_fmt(fans.get("cpu_rpm")), _fmt(fans.get("gpu_rpm")))
+        )
+
+    if payload.get("igpu_busy_percent") is not None:
+        lines.append("iGPU busy: %s%%" % _fmt(payload.get("igpu_busy_percent")))
+
+    window = payload.get("window")
+    if window and window.get("title"):
+        lines.append("Window: %s (%s)" % (window.get("title"), window.get("class")))
+
+    return "\n".join(lines)
+
+
+def _fmt(value) -> str:
+    if value is None:
+        return "?"
+    number = float(value)
+    if number.is_integer():
+        return str(int(number))
+    return f"{number:.1f}"
+
+
+# ---------------------------------------------------------------------------
+# lifecycle
+
+
+def _activate(reason: str, allow_battery: bool) -> int:
+    with locked():
+        state = load_state()
+        battery = on_battery()
+
+        if battery and reason == "manual" and not allow_battery:
+            message = (
+                "On battery: open the Game Mode panel to confirm, or use "
+                "`gaming-mode on --reason manual --allow-battery`."
+            )
+            notify(
+                "Game mode needs confirmation",
+                "On battery. Open the Game Mode panel to enable it.",
+            )
+            log().info("refused manual game mode on battery")
+            print(message, file=sys.stderr)
+            return 3
+
+        if state["active"]:
+            if reason not in state["reasons"]:
+                state["reasons"].append(reason)
+            state["battery"] = battery
+            state["helper"] = helper_status()
+            save_state(state)
+            ipc_refresh()
+            print(f"Game mode already active; added reason: {reason}.")
+            return 0
+
+        baseline = ppd_get()
+        if not baseline:
+            log().error("could not read the active PPD profile")
+            print("Could not read the active power profile.", file=sys.stderr)
+            return 4
+
+        if not ppd_set("performance"):
+            print("Could not set the performance power profile.", file=sys.stderr)
+            return 4
+
+        current_governor = governor()
+        governor_managed = False
+        if current_governor != DESIRED_GOVERNOR:
+            ok, error = set_governor(DESIRED_GOVERNOR)
+            if ok:
+                governor_managed = True
+                current_governor = governor()
+            else:
+                log().warning(
+                    "governor is %s; could not set %s: %s",
+                    current_governor or "unknown",
+                    DESIRED_GOVERNOR,
+                    error,
+                )
+
+        state.update(
+            {
+                "active": True,
+                "reasons": [reason],
+                "ppd": "performance",
+                "baseline": baseline,
+                "governor": current_governor,
+                "epp": epp(),
+                "battery": battery,
+                "cpu_profile": "auto",
+                "helper": helper_status(),
+                "governor_managed": governor_managed,
+            }
+        )
+        save_state(state)
+        ipc_refresh()
+
+        if current_governor != DESIRED_GOVERNOR:
+            notify(
+                "Game mode: CPU governor not applied",
+                "The CPU helper is not installed. Run `gaming-mode install-helper` "
+                "in a terminal, then `gaming-mode cpu auto`.",
+            )
+
+        if battery:
+            notify(
+                "Game mode on battery",
+                "Performance profile active; battery will drain faster.",
+            )
+
+        print(f"Game mode on (reason: {reason}).")
+        return 0
+
+
+def _deactivate(force: bool, reason: str | None, quiet: bool = False) -> int:
+    with locked():
+        state = load_state()
+        if not state["active"]:
+            if not quiet:
+                print("Game mode is already off.")
+            return 0
+
+        reasons = list(state["reasons"])
+        if force:
+            reasons = []
+        elif reason:
+            reasons = [item for item in reasons if item != reason]
+        else:
+            reasons = []
+
+        if reasons:
+            state["reasons"] = reasons
+            state["battery"] = on_battery()
+            state["helper"] = helper_status()
+            save_state(state)
+            ipc_refresh()
+            if not quiet:
+                print("Game mode remains active (%s)." % ", ".join(reasons))
+            return 0
+
+        actual = ppd_get()
+        baseline = state.get("baseline") or ""
+        if actual == "performance" and baseline:
+            if not ppd_set(baseline):
+                log().warning("failed to restore PPD baseline %s", baseline)
+        elif actual and baseline and actual != baseline:
+            log().info(
+                "PPD profile changed externally to %s; not restoring %s",
+                actual,
+                baseline,
+            )
+
+        if (
+            state.get("governor_managed")
+            or state.get("cpu_profile") == "max"
+            or governor() == "performance"
+        ):
+            if helper_available():
+                ok, error = set_governor(DESIRED_GOVERNOR)
+                if not ok:
+                    log().warning("could not restore governor %s: %s", DESIRED_GOVERNOR, error)
+            else:
+                log().warning(
+                    "governor is performance but the CPU helper is not installed; "
+                    "install it with `gaming-mode install-helper`"
+                )
+
+        state.update(
+            {
+                "active": False,
+                "reasons": [],
+                "ppd": "",
+                "governor": governor(),
+                "epp": epp(),
+                "battery": on_battery(),
+                "cpu_profile": "auto",
+                "helper": helper_status(),
+                "governor_managed": False,
+            }
+        )
+        save_state(state)
+        ipc_refresh()
+        if not quiet:
+            print("Game mode off.")
+        return 0
+
+
+def _set_cpu_profile(mode: str, allow_battery: bool) -> int:
+    with locked():
+        state = load_state()
+        if not state["active"]:
+            print("Game mode must be active before changing the CPU profile.", file=sys.stderr)
+            return 4
+
+        if mode == "max":
+            if on_battery() and not allow_battery:
+                message = (
+                    "On battery: the performance governor will drain faster. "
+                    "Use --allow-battery after confirming in the panel."
+                )
+                notify("MAX CPU needs confirmation", "On battery. Confirm in the Game Mode panel.")
+                print(message, file=sys.stderr)
+                return 3
+
+            if not helper_available():
+                message = (
+                    "CPU governor helper is not installed. Run "
+                    "`gaming-mode install-helper` in a terminal."
+                )
+                print(message, file=sys.stderr)
+                return 5
+
+            ok, error = set_governor("performance")
+            if not ok:
+                print(f"Could not set the performance governor: {error}", file=sys.stderr)
+                return 4
+
+            state.update(
+                {
+                    "cpu_profile": "max",
+                    "governor_managed": True,
+                    "governor": governor(),
+                    "epp": epp(),
+                    "helper": helper_status(),
+                }
+            )
+            save_state(state)
+            ipc_refresh()
+            print("CPU override on (performance governor).")
+            return 0
+
+        if helper_available():
+            ok, error = set_governor(DESIRED_GOVERNOR)
+            if not ok:
+                log().warning("could not set powersave governor: %s", error)
+
+        state.update(
+            {
+                "cpu_profile": "auto",
+                "governor_managed": False,
+                "governor": governor(),
+                "epp": epp(),
+                "helper": helper_status(),
+            }
+        )
+        save_state(state)
+        ipc_refresh()
+        print("CPU profile auto (powersave governor).")
+        return 0
+
+
+# ---------------------------------------------------------------------------
+# commands
+
+
+def cmd_on(args: argparse.Namespace) -> int:
+    return _activate(args.reason, args.allow_battery)
+
+
+def cmd_off(args: argparse.Namespace) -> int:
+    return _deactivate(args.force, args.reason)
+
+
+def cmd_toggle(args: argparse.Namespace) -> int:
+    state = load_state()
+    if state["active"] and args.reason in state["reasons"]:
+        return _deactivate(False, args.reason)
+    return _activate(args.reason, args.allow_battery)
+
+
+def cmd_cpu(args: argparse.Namespace) -> int:
+    return _set_cpu_profile(args.mode, args.allow_battery)
+
+
+def cmd_recover(args: argparse.Namespace) -> int:
+    state = load_state()
+    if not state["active"]:
+        return 0
+    log().info("recovering stale game mode state: %s", state.get("reasons"))
+    return _deactivate(True, None, quiet=True)
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    payload = status_payload(thermal=args.thermal)
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        print(format_status(payload))
+    return 0
+
+
+def repo_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def _run_sudo_script(script_name: str) -> int:
+    script = repo_root() / "helper" / script_name
+    if not script.is_file():
+        print(f"Helper script not found: {script}", file=sys.stderr)
+        return 1
+    if not sys.stdout.isatty():
+        print(
+            f"Run this in a terminal: sudo bash {script}",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        os.execvp("sudo", ["sudo", "bash", str(script)])
+    except OSError as exc:
+        print(f"Could not run sudo: {exc}", file=sys.stderr)
+        return 1
+
+
+def cmd_install_helper(args: argparse.Namespace) -> int:
+    return _run_sudo_script("install.sh")
+
+
+def cmd_uninstall_helper(args: argparse.Namespace) -> int:
+    return _run_sudo_script("uninstall.sh")
+
+
+# ---------------------------------------------------------------------------
+# CLI
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=APP,
+        description="Session-scoped game mode for Omarchy/ASUS laptops.",
+    )
+    parser.add_argument("--version", action="version", version=f"{APP} {VERSION}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    on = sub.add_parser("on", help="enable game mode")
+    on.add_argument(
+        "--reason",
+        choices=("manual", "gamemode"),
+        default="manual",
+        help="who requested game mode (default: manual)",
+    )
+    on.add_argument(
+        "--allow-battery",
+        action="store_true",
+        help="allow manual game mode on battery",
+    )
+    on.set_defaults(func=cmd_on)
+
+    off = sub.add_parser("off", help="disable game mode")
+    off.add_argument(
+        "--reason",
+        choices=("manual", "gamemode"),
+        default=None,
+        help="remove only this reason",
+    )
+    off.add_argument("--force", action="store_true", help="remove every reason")
+    off.set_defaults(func=cmd_off)
+
+    toggle = sub.add_parser("toggle", help="toggle the manual reason")
+    toggle.add_argument(
+        "--reason",
+        choices=("manual", "gamemode"),
+        default="manual",
+    )
+    toggle.add_argument("--allow-battery", action="store_true")
+    toggle.set_defaults(func=cmd_toggle)
+
+    cpu = sub.add_parser("cpu", help="set the session CPU governor profile")
+    cpu.add_argument("mode", choices=CPU_PROFILES)
+    cpu.add_argument("--allow-battery", action="store_true")
+    cpu.set_defaults(func=cmd_cpu)
+
+    status = sub.add_parser("status", help="show the current state")
+    status.add_argument("--json", action="store_true", help="JSON output")
+    status.add_argument("--thermal", action="store_true", help="include live GPU/CPU data")
+    status.set_defaults(func=cmd_status)
+
+    recover = sub.add_parser("recover", help="clear a stale active state")
+    recover.set_defaults(func=cmd_recover)
+
+    install = sub.add_parser("install-helper", help="install the narrow systemd/polkit helper")
+    install.set_defaults(func=cmd_install_helper)
+
+    uninstall = sub.add_parser("uninstall-helper", help="remove the helper")
+    uninstall.set_defaults(func=cmd_uninstall_helper)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.func(args))
+    except KeyboardInterrupt:
+        return 130
+    except Exception as exc:  # noqa: BLE001 - CLI boundary
+        log().exception("unhandled error: %s", exc)
+        print(f"{APP}: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

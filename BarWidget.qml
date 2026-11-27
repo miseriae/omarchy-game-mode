@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import Quickshell.Services.UPower
+import qs.Commons
+import qs.Ui
+
+// Game Mode: a reversible PPD/CPU profile toggle for the Omarchy bar.
+//
+// Default profile: PPD performance + governor powersave + EPP performance.
+// The Advanced CPU override (performance governor) lives in the panel and is
+// disabled until its narrow systemd/polkit helper is installed.
+BarWidget {
+  id: root
+  moduleName: "miseriae.game-mode"
+
+  readonly property string iconGlyph: String(setting("icon", "󰊗"))
+  readonly property string configuredLabel: String(setting("label", ""))
+  readonly property bool showLabel: boolSetting("showLabel", false)
+  readonly property int pollInterval: Math.max(10, Math.min(300, parseInt(setting("pollInterval", 60), 10) || 60))
+  readonly property bool confirmBattery: boolSetting("confirmBattery", true)
+  readonly property bool showAdvanced: boolSetting("showAdvanced", true)
+  readonly property bool onBattery: UPower.onBattery === true
+
+  readonly property string gamingModeBin: {
+    var binHome = Quickshell.env("XDG_BIN_HOME") || ""
+    if (binHome === "")
+      binHome = (Quickshell.env("HOME") || "") + "/.local/bin"
+    return binHome + "/gaming-mode"
+  }
+
+  readonly property string statePath: {
+    var stateHome = Quickshell.env("XDG_STATE_HOME") || ""
+    if (stateHome === "")
+      stateHome = (Quickshell.env("HOME") || "") + "/.local/state"
+    return stateHome + "/gaming-mode/state.json"
+  }
+
+  property var state: ({
+    active: false,
+    reasons: [],
+    ppd: "",
+    baseline: "",
+    governor: "",
+    epp: "",
+    battery: false,
+    cpu_profile: "auto",
+    helper: "absent",
+    updated: 0
+  })
+
+  property bool busy: false
+  property bool refreshing: false
+  property bool refreshQueued: false
+  property string lastError: ""
+
+  readonly property var reasons: Array.isArray(state.reasons) ? state.reasons : []
+  readonly property bool active: state.active === true
+  readonly property bool autoActive: active && reasons.indexOf("gamemode") >= 0
+  readonly property bool manualActive: active && reasons.indexOf("manual") >= 0
+  readonly property bool cpuMax: state.cpu_profile === "max"
+  readonly property bool helperInstalled: state.helper === "installed"
+  readonly property bool governorWarning: active && !cpuMax && state.governor !== "" && state.governor !== "powersave"
+
+  readonly property color activeColor: (cpuMax || governorWarning) ? Color.urgent : Color.accent
+  readonly property string barText: {
+    var suffix = cpuMax ? "MAX" : (showLabel && configuredLabel !== "" ? configuredLabel : "")
+    if (iconGlyph !== "" && suffix !== "")
+      return iconGlyph + " " + suffix
+    if (iconGlyph !== "")
+      return iconGlyph
+    return suffix !== "" ? suffix : "GAME"
+  }
+
+  readonly property string tooltipText: {
+    var parts = []
+    if (active) {
+      parts.push("Game Mode: on")
+      if (autoActive) parts.push("auto: gamemode")
+      if (manualActive) parts.push("manual")
+    } else {
+      parts.push("Game Mode: off")
+    }
+    if (state.ppd !== "") parts.push("PPD " + state.ppd)
+    if (state.governor !== "") parts.push("governor " + state.governor)
+    if (governorWarning) parts.push("governor warning")
+    if (active && !helperInstalled) parts.push("CPU helper absent")
+    if (cpuMax) parts.push("MAX CPU")
+    if (onBattery) parts.push("battery")
+    if (busy) parts.push("working…")
+    if (lastError !== "" && !busy) parts.push("error")
+    parts.push("left: toggle · right: panel")
+    return parts.join(" · ")
+  }
+
+  readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
+  readonly property bool popoutSwitchClosing: panelLoader.item ? panelLoader.item.popoutSwitchClosing === true : false
+  readonly property real openPanelIndicatorWidth: button.labelWidth
+  readonly property real openPanelIndicatorHeight: Math.max(Style.space(10), Math.round(Style.bar.iconSlot * 0.55))
+
+  signal actionFinished()
+
+  function boolSetting(name, fallback) {
+    var value = setting(name, fallback)
+    if (typeof value === "boolean") return value
+    var text = String(value).toLowerCase()
+    if (text === "true" || text === "1" || text === "yes" || text === "on") return true
+    if (text === "false" || text === "0" || text === "no" || text === "off") return false
+    return fallback !== false
+  }
+
+  function offState() {
+    return {
+      active: false,
+      reasons: [],
+      ppd: "",
+      baseline: "",
+      governor: "",
+      epp: "",
+      battery: false,
+      cpu_profile: "auto",
+      helper: "absent",
+      updated: 0
+    }
+  }
+
+  function applyState(raw) {
+    var parsed
+    try {
+      parsed = JSON.parse(String(raw || "{}"))
+    } catch (e) {
+      return
+    }
+    if (!parsed || typeof parsed !== "object")
+      return
+
+    var parsedReasons = Array.isArray(parsed.reasons)
+      ? parsed.reasons.map(function(item) { return String(item) })
+      : []
+
+    root.state = {
+      active: parsed.active === true,
+      reasons: parsedReasons,
+      ppd: String(parsed.ppd || ""),
+      baseline: String(parsed.baseline || ""),
+      governor: String(parsed.governor || ""),
+      epp: String(parsed.epp || ""),
+      battery: parsed.battery === true,
+      cpu_profile: parsed.cpu_profile === "max" ? "max" : "auto",
+      helper: String(parsed.helper || "absent"),
+      updated: Number(parsed.updated || 0)
+    }
+  }
+
+  function refresh() {
+    if (stateProc.running) {
+      refreshQueued = true
+      return
+    }
+    refreshing = true
+    stateProc.running = true
+  }
+
+  function runAction(args) {
+    if (actionProc.running || busy)
+      return
+    busy = true
+    lastError = ""
+    actionProc.command = [gamingModeBin].concat(args)
+    actionProc.running = true
+  }
+
+  function toggle() {
+    if (busy)
+      return
+
+    if (active) {
+      if (autoActive) {
+        open()
+        return
+      }
+      if (manualActive) {
+        runAction(["off", "--reason", "manual"])
+        return
+      }
+      runAction(["on", "--reason", "manual"])
+      return
+    }
+
+    if (onBattery) {
+      if (confirmBattery) {
+        open()
+        return
+      }
+      runAction(["on", "--reason", "manual", "--allow-battery"])
+      return
+    }
+
+    runAction(["on", "--reason", "manual"])
+  }
+
+  function enableBattery() {
+    runAction(["on", "--reason", "manual", "--allow-battery"])
+  }
+
+  function forceOff() {
+    runAction(["off", "--force"])
+  }
+
+  function cpuMax() {
+    runAction(["cpu", "max", "--allow-battery"])
+  }
+
+  function cpuAuto() {
+    runAction(["cpu", "auto"])
+  }
+
+  function open() {
+    if (panelLoader.item)
+      panelLoader.item.open()
+  }
+
+  function close() {
+    if (panelLoader.item)
+      panelLoader.item.close()
+  }
+
+  function togglePanel() {
+    if (panelLoader.item)
+      panelLoader.item.toggle()
+  }
+
+  function closeForPopoutSwitch() {
+    if (panelLoader.item)
+      panelLoader.item.closeForPopoutSwitch()
+  }
+
+  function injectPanel() {
+    var target = panelLoader.item
+    if (!target) return
+    if ("bar" in target) target.bar = root.bar
+    if ("settings" in target) target.settings = root.settings
+    if ("anchorItem" in target) target.anchorItem = button
+    if ("hostWidget" in target) target.hostWidget = root
+  }
+
+  implicitWidth: button.implicitWidth
+  implicitHeight: button.implicitHeight
+
+  Behavior on implicitWidth {
+    NumberAnimation {
+      duration: Style.duration(120)
+      easing.type: Easing.OutCubic
+    }
+  }
+
+  onBarChanged: injectPanel()
+  onSettingsChanged: injectPanel()
+
+  Timer {
+    id: fallbackRefresh
+    interval: root.pollInterval * 1000
+    running: true
+    repeat: true
+    triggeredOnStart: true
+    onTriggered: root.refresh()
+  }
+
+  Process {
+    id: stateProc
+    command: ["cat", root.statePath]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyState(text)
+    }
+    onExited: function(exitCode) {
+      root.refreshing = false
+      if (exitCode !== 0)
+        root.state = root.offState()
+      if (root.refreshQueued) {
+        root.refreshQueued = false
+        root.refresh()
+      }
+    }
+  }
+
+  Process {
+    id: actionProc
+    command: []
+    stdout: StdioCollector { waitForEnd: true }
+    stderr: StdioCollector {
+      id: actionErr
+      waitForEnd: true
+    }
+    onExited: function(exitCode) {
+      root.busy = false
+      if (exitCode !== 0) {
+        var message = actionErr.text.trim()
+        if (message === "")
+          message = "gaming-mode exited with code " + exitCode
+        root.lastError = message
+      }
+      root.refresh()
+      root.actionFinished()
+    }
+  }
+
+  Loader {
+    id: panelLoader
+    active: true
+    source: Qt.resolvedUrl("Panel.qml")
+    visible: false
+    onLoaded: {
+      root.injectPanel()
+      Qt.callLater(root.injectPanel)
+    }
+  }
+
+  ShellIpc {
+    target: "miseriae.game-mode"
+    function refresh() { root.refresh() }
+    function toggle() { root.toggle() }
+    function open() { root.open() }
+    function close() { root.close() }
+    function togglePanel() { root.togglePanel() }
+  }
+
+  WidgetButton {
+    id: button
+    anchors.fill: parent
+    bar: root.bar
+    text: root.barText
+    tooltipText: root.tooltipText
+    active: root.active
+    activeColor: root.activeColor
+    horizontalMargin: 8.75
+    verticalPadding: 8.75
+
+    onPressed: function(pressedButton) {
+      if (pressedButton === Qt.LeftButton)
+        root.toggle()
+      else if (pressedButton === Qt.MiddleButton)
+        root.refresh()
+      else if (pressedButton === Qt.RightButton)
+        root.open()
+    }
+  }
+}

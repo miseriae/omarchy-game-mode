@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Set CPU governor for gaming-mode (%i)
+Documentation=file:///usr/local/lib/gaming-mode/set-governor
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/gaming-mode/set-governor %i

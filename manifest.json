@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "id": "miseriae.game-mode",
+  "name": "Game Mode",
+  "version": "0.1.0",
+  "author": "miseriae",
+  "license": "MIT",
+  "description": "A reversible game-mode toggle for the Omarchy bar: PPD performance with the efficient amd-pstate governor, a live thermal/status panel, and an optional advanced CPU override.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Game Mode",
+    "description": "Toggle game mode and inspect the CPU governor, PPD profile, and GPU/CPU thermals.",
+    "category": "System",
+    "aliases": [
+      "game",
+      "gaming",
+      "performance",
+      "governor",
+      "cpu",
+      "power",
+      "max",
+      "thermal"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "icon": "󰊗",
+      "label": "",
+      "showLabel": false,
+      "pollInterval": 60,
+      "confirmBattery": true,
+      "showAdvanced": true
+    },
+    "schema": [
+      {
+        "key": "icon",
+        "type": "string",
+        "label": "Icon glyph",
+        "defaultValue": "󰊗",
+        "description": "Nerd Font glyph shown in the bar. Try 󰊗 (gamepad), 󰻠 (chip), or 󰾆 (speedometer)."
+      },
+      {
+        "key": "label",
+        "type": "string",
+        "label": "Label",
+        "defaultValue": "",
+        "description": "Optional text after the icon, e.g. GAME or PERF."
+      },
+      {
+        "key": "showLabel",
+        "type": "boolean",
+        "label": "Show label",
+        "defaultValue": false,
+        "description": "Show the label beside the icon. Off keeps the bar compact."
+      },
+      {
+        "key": "pollInterval",
+        "type": "integer",
+        "label": "Fallback refresh (s)",
+        "description": "How often to re-read the state if shell IPC is missed. The service pushes updates immediately.",
+        "min": 10,
+        "max": 300,
+        "step": 1,
+        "defaultValue": 60
+      },
+      {
+        "key": "confirmBattery",
+        "type": "boolean",
+        "label": "Confirm on battery",
+        "defaultValue": true,
+        "description": "Require confirmation in the panel before enabling game mode on battery."
+      },
+      {
+        "key": "showAdvanced",
+        "type": "boolean",
+        "label": "Show advanced controls",
+        "defaultValue": true,
+        "description": "Show the optional CPU-heavy override section in the panel."
+      }
+    ]
+  }
+}

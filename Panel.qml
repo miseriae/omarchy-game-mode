@@ -1,0 +1,672 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+
+// Game Mode panel. Owns no state of its own except the on-demand thermal
+// snapshot; everything else comes from the bar widget's state file and the
+// live `gaming-mode status --json --thermal` read.
+Panel {
+  id: root
+  moduleName: "miseriae.game-mode"
+  ipcTarget: "miseriae.game-mode"
+  manageIpc: false
+
+  property var anchorItem: null
+  property var hostWidget: null
+  readonly property var barIdentity: hostWidget || root
+
+  property var thermal: ({})
+  property bool thermalBusy: false
+  property string thermalError: ""
+
+  property bool forceConfirm: false
+  property bool cpuConfirm: false
+  property bool batteryConfirm: false
+  property bool advancedExpanded: false
+
+  readonly property var st: hostWidget && hostWidget.state ? hostWidget.state : ({})
+  readonly property var current: thermal && thermal.active !== undefined ? thermal : st
+  readonly property var reasons: current && Array.isArray(current.reasons) ? current.reasons : []
+  readonly property bool active: current ? current.active === true : false
+  readonly property bool autoActive: active && reasons.indexOf("gamemode") >= 0
+  readonly property bool manualActive: active && reasons.indexOf("manual") >= 0
+  readonly property bool cpuMax: current ? current.cpu_profile === "max" : false
+  readonly property bool helperInstalled: current ? current.helper === "installed" : false
+  readonly property bool onBattery: hostWidget ? hostWidget.onBattery === true : false
+  readonly property bool confirmBattery: hostWidget ? hostWidget.confirmBattery : true
+  readonly property bool showAdvanced: hostWidget ? hostWidget.showAdvanced : true
+  readonly property bool busy: hostWidget ? hostWidget.busy : false
+  readonly property string lastError: hostWidget ? hostWidget.lastError : ""
+  readonly property string gamingModeBin: hostWidget ? hostWidget.gamingModeBin : ((Quickshell.env("HOME") || "") + "/.local/bin/gaming-mode")
+
+  readonly property var gpu: current && current.gpu ? current.gpu : null
+  readonly property var cpu: current && current.cpu ? current.cpu : null
+  readonly property var fans: current && current.fans ? current.fans : null
+  readonly property var windowInfo: current && current.window ? current.window : null
+
+  readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color muted: Commons.Color.muted
+  readonly property color accent: Commons.Color.accent
+  readonly property color urgent: Commons.Color.urgent
+  readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+
+  readonly property string profileValue: {
+    if (!current) return "?"
+    var ppd = current.ppd || "?"
+    var baseline = current.baseline || ""
+    return baseline !== "" ? ppd + "  (baseline " + baseline + ")" : ppd
+  }
+  readonly property string governorValue: current
+    ? ((current.governor || "?") + "  /  EPP " + (current.epp || "?"))
+    : "?"
+  readonly property bool governorOk: current ? current.governor_ok !== false : true
+  readonly property bool ppdOk: current ? current.ppd_ok !== false : true
+  readonly property string reasonsValue: reasons.length > 0 ? reasons.join(", ") : "none"
+  readonly property string cpuProfileValue: current
+    ? ((current.cpu_profile || "auto") + (helperInstalled ? "" : "  ·  helper absent"))
+    : "?"
+  readonly property string batteryValue: onBattery ? "on battery" : "AC"
+  readonly property string windowTitle: windowInfo && windowInfo.title
+    ? windowInfo.title
+    : "No active fullscreen window"
+  readonly property string windowClass: windowInfo && windowInfo.class ? windowInfo.class : ""
+
+  readonly property string gpuName: gpu && gpu.name ? gpu.name : "No NVIDIA data"
+  readonly property string gpuLoad: gpu
+    ? (fmt(gpu.util_percent, "%") + "  ·  " + fmt(gpu.temp_c, "°C") + "  ·  "
+       + fmt(gpu.power_w, "W") + "  ·  " + fmt(gpu.clock_mhz, "MHz"))
+    : "?"
+  readonly property string gpuThrottle: gpu
+    ? (Array.isArray(gpu.throttle) && gpu.throttle.length > 0 ? gpu.throttle.join(", ") : "none")
+    : "?"
+  readonly property string cpuValue: cpu
+    ? ("Tctl " + fmt(cpu.tctl_c, "°C") + "  ·  CCD "
+       + fmt(cpu.tccd1_c, "°C") + "/" + fmt(cpu.tccd2_c, "°C")
+       + "  ·  PPT " + fmt(cpu.ppt_w, "W"))
+    : "?"
+  readonly property string fansValue: fans
+    ? ("CPU " + fmt(fans.cpu_rpm, " RPM") + "  ·  GPU " + fmt(fans.gpu_rpm, " RPM"))
+    : "?"
+  readonly property string igpuValue: {
+    var parts = []
+    if (current && current.igpu_busy_percent !== undefined && current.igpu_busy_percent !== null)
+      parts.push("busy " + fmt(current.igpu_busy_percent, "%"))
+    if (current && current.igpu_temp_c !== undefined && current.igpu_temp_c !== null)
+      parts.push(fmt(current.igpu_temp_c, "°C"))
+    return parts.length > 0 ? parts.join("  ·  ") : ""
+  }
+  readonly property bool igpuVisible: igpuValue !== ""
+
+  readonly property string primaryLabel: {
+    if (!active) return onBattery ? "Enable game mode on battery…" : "Enable game mode"
+    if (manualActive) return "Disable manual game mode"
+    if (autoActive) return "Auto GameMode active"
+    return "Disable game mode"
+  }
+  readonly property bool primaryVisible: !active || manualActive
+  readonly property bool primaryEnabled: !busy && primaryVisible && !(active && !manualActive)
+
+  function fmt(value, suffix) {
+    if (value === null || value === undefined || value === "")
+      return "?"
+    var number = Number(value)
+    if (!isFinite(number))
+      return "?"
+    var rounded = Math.round(number * 10) / 10
+    return String(rounded) + (suffix || "")
+  }
+
+  function refreshThermal() {
+    if (thermalProc.running)
+      return
+    thermalBusy = true
+    thermalError = ""
+    thermalProc.command = [gamingModeBin, "status", "--json", "--thermal"]
+    thermalProc.running = true
+  }
+
+  function applyThermal(raw) {
+    try {
+      var parsed = JSON.parse(String(raw || "{}"))
+      if (parsed && typeof parsed === "object")
+        thermal = parsed
+      else
+        thermalError = "Invalid status output"
+    } catch (e) {
+      thermalError = "Could not parse status output"
+    }
+  }
+
+  function refreshAll() {
+    if (hostWidget) hostWidget.refresh()
+    refreshThermal()
+  }
+
+  function enableBattery() {
+    batteryConfirm = false
+    if (hostWidget) hostWidget.enableBattery()
+  }
+
+  function forceOff() {
+    forceConfirm = false
+    if (hostWidget) hostWidget.forceOff()
+  }
+
+  function cpuMaxNow() {
+    cpuConfirm = false
+    if (hostWidget) hostWidget.cpuMax()
+  }
+
+  function cpuAutoNow() {
+    if (hostWidget) hostWidget.cpuAuto()
+  }
+
+  function primaryAction() {
+    if (active) {
+      if (manualActive && hostWidget) hostWidget.runAction(["off", "--reason", "manual"])
+      return
+    }
+    if (onBattery && confirmBattery) {
+      batteryConfirm = true
+      return
+    }
+    var args = ["on", "--reason", "manual"]
+    if (onBattery) args.push("--allow-battery")
+    if (hostWidget) hostWidget.runAction(args)
+  }
+
+  function open() {
+    forceConfirm = false
+    cpuConfirm = false
+    batteryConfirm = false
+    advancedExpanded = false
+    refreshThermal()
+    if (hostWidget) hostWidget.refresh()
+    root.controller.show()
+  }
+
+  function close() {
+    forceConfirm = false
+    cpuConfirm = false
+    batteryConfirm = false
+    advancedExpanded = false
+    root.controller.hide()
+  }
+
+  Connections {
+    target: root.hostWidget
+    function onActionFinished() {
+      root.forceConfirm = false
+      root.cpuConfirm = false
+      root.batteryConfirm = false
+      root.refreshThermal()
+    }
+  }
+
+  Process {
+    id: thermalProc
+    command: []
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyThermal(text)
+    }
+    stderr: StdioCollector {
+      id: thermalErr
+      waitForEnd: true
+    }
+    onExited: function(exitCode) {
+      root.thermalBusy = false
+      if (exitCode !== 0)
+        root.thermalError = thermalErr.text.trim() || ("status exited with code " + exitCode)
+    }
+  }
+
+  KeyboardPanel {
+    id: panel
+    anchorItem: root.anchorItem
+    owner: root.barIdentity
+    bar: root.bar
+    open: root.opened
+    centerOnBar: false
+    focusTarget: panel.loadedContent
+    contentWidth: panel.fittedContentWidth(Style.space(430))
+    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
+
+    content: PanelKeyCatcher {
+      id: keyCatcher
+      anchors.fill: parent
+      implicitHeight: contentColumn.implicitHeight
+      onCloseRequested: root.close()
+
+      Column {
+        id: contentColumn
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        spacing: Style.space(12)
+
+        // ---------- Header ----------
+        Item {
+          width: parent.width
+          implicitHeight: Math.max(headerTitle.implicitHeight, headerStatus.implicitHeight)
+
+          Column {
+            id: headerTitle
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(2)
+
+            Text {
+              textFormat: Text.PlainText
+              text: "GAME MODE"
+              color: root.fg
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.title
+              font.letterSpacing: 1
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              text: root.active ? "ON  ·  " + root.reasonsValue : "OFF"
+              color: root.active ? (root.cpuMax ? root.urgent : root.accent) : root.muted
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+          }
+
+          Text {
+            id: headerStatus
+            textFormat: Text.PlainText
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            text: root.cpuMax ? "MAX CPU" : (root.onBattery ? "BATTERY" : "AC")
+            color: root.cpuMax ? root.urgent : root.muted
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            font.letterSpacing: 1
+          }
+        }
+
+        // ---------- Power state ----------
+        InfoPair { label: "Profile"; value: root.profileValue }
+        InfoPair { label: "Governor"; value: root.governorValue }
+        InfoPair { label: "Reasons"; value: root.reasonsValue }
+        InfoPair { label: "CPU profile"; value: root.cpuProfileValue }
+        InfoPair { label: "Battery"; value: root.batteryValue }
+
+        Text {
+          textFormat: Text.PlainText
+          visible: root.active && !root.governorOk
+          width: parent.width
+          wrapMode: Text.Wrap
+          text: root.helperInstalled
+            ? "Governor is not powersave. Click Fix to reapply the safe profile."
+            : "Governor is not powersave. Install the CPU helper and restart the game, or run `gaming-mode install-helper`."
+          color: root.urgent
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        Button {
+          width: parent.width
+          visible: root.active && !root.governorOk && root.helperInstalled
+          enabled: !root.busy
+          text: "Reapply powersave governor"
+          foreground: root.fg
+          fontFamily: root.fontFamily
+          fontSize: Style.font.bodySmall
+          bordered: true
+          onClicked: root.cpuAutoNow()
+        }
+
+        Text {
+          textFormat: Text.PlainText
+          visible: root.active && !root.ppdOk
+          width: parent.width
+          wrapMode: Text.Wrap
+          text: "The active PPD profile changed externally. Game mode did not overwrite it; use the power panel if you want to restore it."
+          color: root.urgent
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        // ---------- Battery warning ----------
+        Text {
+          textFormat: Text.PlainText
+          visible: root.active && root.onBattery
+          width: parent.width
+          wrapMode: Text.Wrap
+          text: "On battery: the performance profile will drain faster."
+          color: root.urgent
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        // ---------- Primary control / battery confirmation ----------
+        Button {
+          width: parent.width
+          visible: root.primaryVisible
+          enabled: root.primaryEnabled
+          text: root.primaryLabel
+          foreground: root.fg
+          fontFamily: root.fontFamily
+          fontSize: Style.font.body
+          bordered: true
+          onClicked: root.primaryAction()
+        }
+
+        Column {
+          width: parent.width
+          spacing: Style.space(8)
+          visible: !root.active && root.onBattery && root.batteryConfirm
+
+          Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            wrapMode: Text.Wrap
+            text: "Game mode uses PPD performance and will drain the battery faster. Enable it for this session?"
+            color: root.urgent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Row {
+            width: parent.width
+            spacing: Style.space(8)
+
+            Button {
+              width: (parent.width - parent.spacing) / 2
+              text: "Cancel"
+              foreground: root.fg
+              fontFamily: root.fontFamily
+              fontSize: Style.font.bodySmall
+              bordered: true
+              onClicked: root.batteryConfirm = false
+            }
+
+            Button {
+              width: (parent.width - parent.spacing) / 2
+              text: "Enable anyway"
+              foreground: root.urgent
+              fontFamily: root.fontFamily
+              fontSize: Style.font.bodySmall
+              bordered: true
+              onClicked: root.enableBattery()
+            }
+          }
+        }
+
+        // ---------- Force off ----------
+        Button {
+          width: parent.width
+          visible: root.active
+          enabled: !root.busy
+          text: "Force off (also ends auto GameMode)"
+          foreground: root.fg
+          fontFamily: root.fontFamily
+          fontSize: Style.font.bodySmall
+          bordered: true
+          onClicked: root.forceConfirm = true
+        }
+
+        Column {
+          width: parent.width
+          spacing: Style.space(8)
+          visible: root.active && root.forceConfirm
+
+          Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            wrapMode: Text.Wrap
+            text: "This removes every reason, including the automatic GameMode reason. Continue?"
+            color: root.urgent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Row {
+            width: parent.width
+            spacing: Style.space(8)
+
+            Button {
+              width: (parent.width - parent.spacing) / 2
+              text: "Cancel"
+              foreground: root.fg
+              fontFamily: root.fontFamily
+              fontSize: Style.font.bodySmall
+              bordered: true
+              onClicked: root.forceConfirm = false
+            }
+
+            Button {
+              width: (parent.width - parent.spacing) / 2
+              text: "Force off"
+              foreground: root.urgent
+              fontFamily: root.fontFamily
+              fontSize: Style.font.bodySmall
+              bordered: true
+              onClicked: root.forceOff()
+            }
+          }
+        }
+
+        // ---------- Thermal snapshot ----------
+        PanelSectionHeader {
+          text: "THERMALS"
+          foreground: root.fg
+          fontFamily: root.fontFamily
+        }
+
+        Text {
+          textFormat: Text.PlainText
+          visible: root.thermalBusy
+          width: parent.width
+          text: "Reading GPU/CPU…"
+          color: root.muted
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        Text {
+          textFormat: Text.PlainText
+          visible: root.thermalError !== ""
+          width: parent.width
+          wrapMode: Text.Wrap
+          text: "Thermal read failed: " + root.thermalError
+          color: root.urgent
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        InfoPair { label: "GPU"; value: root.gpuName }
+        InfoPair { label: "GPU load"; value: root.gpuLoad }
+        InfoPair { label: "Throttle"; value: root.gpuThrottle }
+        InfoPair { label: "CPU"; value: root.cpuValue }
+        InfoPair { label: "Fans"; value: root.fansValue }
+        InfoPair { label: "iGPU"; value: root.igpuValue; visible: root.igpuVisible }
+        InfoPair { label: "Window"; value: root.windowTitle + (root.windowClass !== "" ? "  (" + root.windowClass + ")" : "") }
+
+        Button {
+          width: parent.width
+          enabled: !root.thermalBusy
+          text: root.thermalBusy ? "Reading…" : "Refresh"
+          foreground: root.fg
+          fontFamily: root.fontFamily
+          fontSize: Style.font.bodySmall
+          bordered: true
+          onClicked: root.refreshAll()
+        }
+
+        // ---------- Advanced CPU override ----------
+        PanelSectionHeader {
+          text: "ADVANCED"
+          foreground: root.fg
+          fontFamily: root.fontFamily
+          visible: root.showAdvanced
+        }
+
+        Button {
+          width: parent.width
+          visible: root.showAdvanced && !root.cpuMax
+          enabled: !root.busy
+          text: root.advancedExpanded ? "Hide CPU override" : "CPU override (advanced)"
+          foreground: root.fg
+          fontFamily: root.fontFamily
+          fontSize: Style.font.bodySmall
+          bordered: true
+          onClicked: root.advancedExpanded = !root.advancedExpanded
+        }
+
+        Column {
+          width: parent.width
+          spacing: Style.space(8)
+          visible: root.showAdvanced && (root.advancedExpanded || root.cpuMax)
+
+          Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            wrapMode: Text.Wrap
+            visible: !root.helperInstalled
+            text: "The CPU-heavy override needs its narrow systemd/polkit helper. Run `gaming-mode install-helper` in a terminal."
+            color: root.muted
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            wrapMode: Text.Wrap
+            visible: root.helperInstalled && root.cpuMax
+            text: "MAX CPU active: the performance governor pins all cores. Expect more heat and fan noise. It is restored when game mode ends."
+            color: root.urgent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Button {
+            width: parent.width
+            visible: root.helperInstalled && root.cpuMax
+            enabled: !root.busy
+            text: "Disable MAX CPU"
+            foreground: root.fg
+            fontFamily: root.fontFamily
+            fontSize: Style.font.bodySmall
+            bordered: true
+            onClicked: root.cpuAutoNow()
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            wrapMode: Text.Wrap
+            visible: root.helperInstalled && !root.cpuMax && !root.cpuConfirm
+            text: "Optional: performance governor for CPU-bound games. Off by default; it can increase heat, noise, and power draw."
+            color: root.muted
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Button {
+            width: parent.width
+            visible: root.helperInstalled && !root.cpuMax && !root.cpuConfirm
+            enabled: !root.busy
+            text: "Enable MAX CPU…"
+            foreground: root.fg
+            fontFamily: root.fontFamily
+            fontSize: Style.font.bodySmall
+            bordered: true
+            onClicked: root.cpuConfirm = true
+          }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(8)
+            visible: root.helperInstalled && !root.cpuMax && root.cpuConfirm
+
+            Text {
+              textFormat: Text.PlainText
+              width: parent.width
+              wrapMode: Text.Wrap
+              text: "Switch to the performance governor? It pins all cores, increases heat and fan noise, and is intended only for CPU-bound games."
+                + (root.onBattery ? " You are on battery; this will drain faster." : "")
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Row {
+              width: parent.width
+              spacing: Style.space(8)
+
+              Button {
+                width: (parent.width - parent.spacing) / 2
+                text: "Cancel"
+                foreground: root.fg
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                bordered: true
+                onClicked: root.cpuConfirm = false
+              }
+
+              Button {
+                width: (parent.width - parent.spacing) / 2
+                text: "Enable anyway"
+                foreground: root.urgent
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                bordered: true
+                onClicked: root.cpuMaxNow()
+              }
+            }
+          }
+        }
+
+        // ---------- Error ----------
+        Text {
+          textFormat: Text.PlainText
+          visible: root.lastError !== ""
+          width: parent.width
+          wrapMode: Text.Wrap
+          text: "Error: " + root.lastError
+          color: root.urgent
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+      }
+    }
+  }
+
+  component InfoPair: Row {
+    property string label: ""
+    property string value: ""
+
+    width: parent ? parent.width : 0
+    spacing: Style.space(8)
+
+    Text {
+      id: pairLabel
+      textFormat: Text.PlainText
+      text: label
+      width: Style.space(112)
+      color: root.fg
+      opacity: 0.6
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+
+    Text {
+      textFormat: Text.PlainText
+      text: value
+      width: Math.max(0, parent.width - pairLabel.width - parent.spacing)
+      wrapMode: Text.Wrap
+      color: root.fg
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+  }
+}
