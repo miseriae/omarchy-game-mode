@@ -23,12 +23,7 @@ BarWidget {
   readonly property bool showAdvanced: boolSetting("showAdvanced", true)
   readonly property bool onBattery: UPower.onBattery === true
 
-  readonly property string gamingModeBin: {
-    var binHome = Quickshell.env("XDG_BIN_HOME") || ""
-    if (binHome === "")
-      binHome = (Quickshell.env("HOME") || "") + "/.local/bin"
-    return binHome + "/gaming-mode"
-  }
+  readonly property string gamingModeBin: (Quickshell.env("HOME") || "") + "/.local/bin/gaming-mode"
 
   readonly property string statePath: {
     var stateHome = Quickshell.env("XDG_STATE_HOME") || ""

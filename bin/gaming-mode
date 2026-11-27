@@ -515,16 +515,6 @@ def thermal_snapshot() -> dict:
         except ValueError:
             pass
 
-    if window is None:
-        proc = run(["hyprctl", "activewindow", "-j"], 1.0)
-        if proc.returncode == 0 and proc.stdout.strip():
-            try:
-                candidate = json.loads(proc.stdout)
-                if isinstance(candidate, dict) and candidate.get("title"):
-                    window = candidate
-            except ValueError:
-                pass
-
     if window:
         out["window"] = {
             "class": str(window.get("class", "")),

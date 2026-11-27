@@ -10,5 +10,5 @@ defaultgov=powersave
 # the same governor through its narrow systemd/polkit helper instead.
 
 [custom]
-start=/home/miseriae/.local/bin/gaming-mode on --reason gamemode
-end=/home/miseriae/.local/bin/gaming-mode off --reason gamemode
+start=@GAMING_MODE_BIN@ on --reason gamemode
+end=@GAMING_MODE_BIN@ off --reason gamemode
