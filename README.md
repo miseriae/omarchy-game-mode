@@ -6,21 +6,22 @@ A reversible game-mode controller and Omarchy bar widget for hybrid laptops.
 
 The default game-mode profile is:
 
-- PPD profile **performance** (platform profile, fans, EPP)
+- PPD profile **performance** (platform profile, fans)
 - CPU governor **powersave** (the load-scaling governor)
-- EPP **performance** (PPD keeps the boost bias)
+- EPP **balance_performance** from the safe CPU profile (PPD manages the baseline EPP when game mode ends)
 - CPU profile **auto** (no all-core frequency pinning)
 
-On `amd-pstate-epp`, `powersave` + EPP `performance` removes the all-core
-frequency pin and lets PPD keep the boost bias for active threads. EPP remains
-the dominant knob; the panel shows the actual governor and EPP, and the
-Advanced override is available for CPU-bound games.
+On `amd-pstate-epp`, `powersave` + EPP `balance_performance` removes the
+all-core frequency pin but still lets the active threads boost. EPP remains the
+dominant knob; the panel shows the actual governor and EPP, and the Advanced
+override is available for CPU-bound games.
 
 > **CPU helper note:** on this Omarchy/PPD setup, PPD `performance` sets the CPU
 > governor to `performance`, and Feral GameMode's `cpugovctl` is not authorized
-> to change it. The narrow CPU helper is therefore required for the advertised
-> `powersave` governor, not just for the Advanced override. The widget itself
-> never runs `sudo`; you install the helper explicitly in a terminal.
+> to change it. The narrow CPU helper is therefore required for the safe
+> `powersave` + EPP `balance_performance` profile, not just for the Advanced
+> override. The widget itself never runs `sudo`; you install the helper
+> explicitly in a terminal.
 
 ## Features
 
@@ -30,9 +31,9 @@ Advanced override is available for CPU-bound games.
   hooks. Keybind for games launched without `gamemoderun`.
 - Battery confirmation: enabling game mode manually on battery requires
   confirmation.
-- Collapsed Advanced section with an explicit, session-only performance
-  governor override. Off by default, requires confirmation, and is restored on
-  exit.
+- Collapsed Advanced section with an explicit, session-only governor/EPP
+  performance override. Off by default, requires confirmation, and is restored
+  on exit.
 - Event-driven updates: the service writes state and pushes an Omarchy shell
   IPC refresh. The bar does not poll `nvidia-smi`; thermal data is read only
   when the panel opens.
@@ -45,12 +46,15 @@ Advanced override is available for CPU-bound games.
 - Python 3 (the user-level service)
 - `power-profiles-daemon` (PPD)
 - A systemd user session and `polkit`
+- An `amd-pstate-epp` CPU for the safe EPP profile; on a CPU without EPP the
+  helper sets the governor only and the panel reports an EPP warning
 - Feral GameMode (`gamemode`) — optional, for automatic enter/exit; the widget
   and keybind work without it
 - `nvidia-smi` — optional, for NVIDIA GPU telemetry
 - `lm_sensors` — optional, for CPU/fan telemetry
-- The narrow root CPU helper — required for the safe `powersave` governor and
-  the Advanced override; installed explicitly by the user
+- The narrow root CPU helper — required for the safe `powersave` +
+  EPP `balance_performance` profile and the Advanced override; installed
+  explicitly by the user
 
 The service uses `busctl`/`powerprofilesctl`, `hyprctl`, `systemctl`, and
 `notify-send`, all standard on Omarchy.
@@ -67,8 +71,10 @@ install-user.sh                   links the CLI, writes config, installs the
 gamemode.ini.in                   portable GameMode config template
 systemd/gaming-mode-recover.service
 helper/
-  set-governor                    root-owned governor helper
+  set-governor                    root-owned governor helper (legacy)
+  set-cpu-profile                 root-owned governor/EPP profile helper
   gaming-mode-governor@.service
+  gaming-mode-cpu-profile@.service
   49-gaming-mode-governor.rules
   install.sh
   uninstall.sh
@@ -122,8 +128,8 @@ o.bind("SUPER + SHIFT + F12", "Toggle game mode", os.getenv("HOME") .. "/.local/
 
 ### 4. Install the CPU helper
 
-The safe `powersave` governor requires the narrow root helper. Run this in a
-terminal and enter your password once:
+The safe `powersave` + EPP `balance_performance` profile requires the narrow
+root helper. Run this in a terminal and enter your password once:
 
 ```sh
 gaming-mode install-helper
@@ -133,14 +139,16 @@ It installs:
 
 ```text
 /usr/local/lib/gaming-mode/set-governor
+/usr/local/lib/gaming-mode/set-cpu-profile
 /usr/local/lib/gaming-mode/LICENSE
 /etc/systemd/system/gaming-mode-governor@.service
+/etc/systemd/system/gaming-mode-cpu-profile@.service
 /etc/polkit-1/rules.d/49-gaming-mode-governor.rules
 ```
 
-The polkit rule allows only the local desktop user to start only the
-`powersave` and `performance` governor instances. There is no sudoers grant,
-no daemon, and no password prompt from the widget.
+The polkit rule allows only the local desktop user to start only the fixed
+governor/profile instances. There is no sudoers grant, no daemon, and no
+password prompt from the widget.
 
 Then apply it to the current session:
 
@@ -150,12 +158,22 @@ gaming-mode cpu auto
 
 `cpu auto` requires an active game-mode session. If game mode is off, enable the
 widget first; otherwise the helper is used on the next game start. You can also
-open the Game Mode panel and click **Reapply powersave governor**.
+open the Game Mode panel and click **Reapply safe CPU profile**.
 
-The helper currently sets the CPU scaling governor only. PPD continues to
-manage EPP: the `performance` profile sets EPP `performance`, and the baseline
-profile sets its own EPP when game mode ends. The Advanced override changes the
-governor to `performance` for the session.
+The helper applies the CPU profile:
+
+- **safe:** governor `powersave`, EPP `balance_performance`
+- **max:** governor `performance`, EPP `performance` (Advanced override)
+- **governor-powersave:** governor only; the PPD baseline decides EPP on exit
+
+`cpu auto` applies **safe**; `cpu max` applies **max**. If the helper was
+installed before 0.3.0, re-run `gaming-mode install-helper`; the panel reports
+`helper legacy` and an EPP warning until it is updated.
+
+The panel shows the actual governor and EPP and warns if either is not the safe
+profile. The Advanced section shows `MAX CPU` while the performance profile is
+active and requires a second confirmation. On battery it also requires
+confirmation.
 
 ### 5. Confirm the bar widget
 
@@ -209,9 +227,10 @@ Left click toggles manual mode when no game is active, and opens the panel when
 GameMode already activated automatically. Middle click refreshes. Right click
 opens the panel.
 
-The panel shows the actual governor and warns if it is not `powersave`. The
-Advanced section shows `MAX CPU` while the performance governor is active and
-requires a second confirmation. On battery it also requires confirmation.
+The panel shows the actual governor and EPP and warns if either is not
+`powersave` / `balance_performance`. The Advanced section shows `MAX CPU` while
+the performance governor/EPP is active and requires a second confirmation. On
+battery it also requires confirmation.
 
 ## Permissions and security
 
@@ -224,9 +243,12 @@ requires a second confirmation. On battery it also requires confirmation.
   `~/.config/gamemode.ini` (with a backup), and
   `~/.config/systemd/user/gaming-mode-recover.service`. It prints the keybind
   and bar commands rather than editing those configs.
-- The root helper is separate and explicit. It is a root-owned script plus a
-  oneshot systemd unit and a polkit rule; no sudoers entry, no long-running
+- The root helper is separate and explicit. It is a root-owned script plus
+  oneshot systemd units and a polkit rule; no sudoers entry, no long-running
   daemon, and no automatic installation. It cannot be edited by the user.
+- The safe governor/EPP profile is session-scoped. Turning game mode off
+  restores the PPD baseline and the `powersave` governor; `uninstall-helper`
+  restores the governor before removing the helper files.
 - No user configuration is overwritten without an explicit command: the helper
   install and the `install-user.sh` config write are both user-initiated, and
   an existing `gamemode.ini` is backed up.
@@ -241,10 +263,34 @@ requires a second confirmation. On battery it also requires confirmation.
 ## Marketplace metadata
 
 - Plugin ID: `io.github.miseriae.game-mode`
+- Version: `0.3.0`
 - Category: `System`
 - Tags: `bar`, `games`, `power-management`
 - Preview: `preview.png`
 - License: MIT
+
+## Troubleshooting
+
+### `gamemodeauto: dlopen failed - libgamemode.so`
+
+The GameMode daemon and the custom hooks still work, and the service's PPD/CPU
+profile is independent of the client preload. The client-side GameMode hints
+may not be applied inside the Steam runtime. To address it, add
+`/run/host/usr/lib` to `LD_LIBRARY_PATH` in the game's launch options, or launch
+without `gamemoderun` and use the widget/keybind instead (the automatic
+GameMode hook will then not fire).
+
+### The panel says “helper legacy” or shows an EPP warning
+
+Re-run `gaming-mode install-helper` in a terminal. The helper from before 0.3.0
+can set the governor but not EPP. After installing, use `gaming-mode cpu auto`
+or the panel's **Reapply safe CPU profile** button.
+
+### `gaming-mode cpu auto` says game mode must be active
+
+Enable the widget first, or wait for the next GameMode start. `cpu auto` only
+changes the current session; the safe profile is applied automatically on the
+next game start.
 
 ## Uninstall
 

@@ -1,0 +1,56 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 miseriae
+# Root-owned helper: apply a whitelisted CPU governor/EPP profile.
+# Installed to /usr/local/lib/gaming-mode/set-cpu-profile by install.sh.
+set -euo pipefail
+
+profile=${1:-}
+case "$profile" in
+  safe)
+    governor=powersave
+    epp=balance_performance
+    ;;
+  max)
+    governor=performance
+    epp=performance
+    ;;
+  governor-powersave)
+    governor=powersave
+    epp=
+    ;;
+  *)
+    echo "invalid CPU profile: $profile" >&2
+    exit 2
+    ;;
+esac
+
+shopt -s nullglob
+gov_files=(/sys/devices/system/cpu/cpufreq/policy*/scaling_governor)
+if (( ${#gov_files[@]} == 0 )); then
+  gov_files=(/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor)
+fi
+if (( ${#gov_files[@]} == 0 )); then
+  echo "no CPU scaling_governor files found" >&2
+  exit 1
+fi
+
+for file in "${gov_files[@]}"; do
+  printf '%s\n' "$governor" > "$file"
+done
+
+if [[ -n $epp ]]; then
+  epp_files=(/sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference)
+  if (( ${#epp_files[@]} == 0 )); then
+    epp_files=(/sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference)
+  fi
+  if (( ${#epp_files[@]} == 0 )); then
+    echo "warning: no EPP files on this CPU; governor was set, EPP left unchanged" >&2
+  else
+    for file in "${epp_files[@]}"; do
+      printf '%s\n' "$epp" > "$file"
+    done
+  fi
+fi
+
+logger -t gaming-mode "CPU profile $profile (governor=$governor epp=${epp:-unchanged})" 2>/dev/null || true

@@ -35,7 +35,8 @@ Panel {
   readonly property bool autoActive: active && reasons.indexOf("gamemode") >= 0
   readonly property bool manualActive: active && reasons.indexOf("manual") >= 0
   readonly property bool cpuMax: current ? current.cpu_profile === "max" : false
-  readonly property bool helperInstalled: current ? current.helper === "installed" : false
+  readonly property bool helperInstalled: current ? current.helper !== "absent" : false
+  readonly property string helperMode: current && current.helper ? String(current.helper) : "absent"
   readonly property bool onBattery: hostWidget ? hostWidget.onBattery === true : false
   readonly property bool confirmBattery: hostWidget ? hostWidget.confirmBattery : true
   readonly property bool showAdvanced: hostWidget ? hostWidget.showAdvanced : true
@@ -64,10 +65,11 @@ Panel {
     ? ((current.governor || "?") + "  /  EPP " + (current.epp || "?"))
     : "?"
   readonly property bool governorOk: current ? current.governor_ok !== false : true
+  readonly property bool eppOk: current ? current.epp_ok !== false : true
   readonly property bool ppdOk: current ? current.ppd_ok !== false : true
   readonly property string reasonsValue: reasons.length > 0 ? reasons.join(", ") : "none"
   readonly property string cpuProfileValue: current
-    ? ((current.cpu_profile || "auto") + (helperInstalled ? "" : "  ·  helper absent"))
+    ? ((current.cpu_profile || "auto") + (helperMode === "installed" ? "" : "  ·  helper " + helperMode))
     : "?"
   readonly property string batteryValue: onBattery ? "on battery" : "AC"
   readonly property string windowTitle: windowInfo && windowInfo.title
@@ -81,12 +83,15 @@ Panel {
        + fmt(gpu.power_w, "W") + "  ·  " + fmt(gpu.clock_mhz, "MHz"))
     : "?"
   readonly property string gpuThrottle: gpu
-    ? (Array.isArray(gpu.throttle) && gpu.throttle.length > 0 ? gpu.throttle.join(", ") : "none")
+    ? (Array.isArray(gpu.throttle) && gpu.throttle.length > 0
+        ? gpu.throttle.join(", ")
+        : (gpu.throttle_hex && gpu.throttle_hex !== "0x0" && gpu.throttle_hex !== "0x0000000000000000"
+            ? "raw " + gpu.throttle_hex
+            : "none"))
     : "?"
   readonly property string cpuValue: cpu
     ? ("Tctl " + fmt(cpu.tctl_c, "°C") + "  ·  CCD "
-       + fmt(cpu.tccd1_c, "°C") + "/" + fmt(cpu.tccd2_c, "°C")
-       + "  ·  PPT " + fmt(cpu.ppt_w, "W"))
+       + fmt(cpu.tccd1_c, "°C") + "/" + fmt(cpu.tccd2_c, "°C"))
     : "?"
   readonly property string fansValue: fans
     ? ("CPU " + fmt(fans.cpu_rpm, " RPM") + "  ·  GPU " + fmt(fans.gpu_rpm, " RPM"))
@@ -97,6 +102,10 @@ Panel {
       parts.push("busy " + fmt(current.igpu_busy_percent, "%"))
     if (current && current.igpu_temp_c !== undefined && current.igpu_temp_c !== null)
       parts.push(fmt(current.igpu_temp_c, "°C"))
+    if (current && current.igpu_ppt_w !== undefined && current.igpu_ppt_w !== null)
+      parts.push(fmt(current.igpu_ppt_w, "W"))
+    if (current && current.igpu_sclk_mhz !== undefined && current.igpu_sclk_mhz !== null)
+      parts.push(fmt(current.igpu_sclk_mhz, "MHz"))
     return parts.length > 0 ? parts.join("  ·  ") : ""
   }
   readonly property bool igpuVisible: igpuValue !== ""
@@ -300,12 +309,18 @@ Panel {
 
         Text {
           textFormat: Text.PlainText
-          visible: root.active && !root.governorOk
+          visible: root.active && (!root.governorOk || !root.eppOk)
           width: parent.width
           wrapMode: Text.Wrap
-          text: root.helperInstalled
-            ? "Governor is not powersave. Click Fix to reapply the safe profile."
-            : "Governor is not powersave. Install the CPU helper and restart the game, or run `gaming-mode install-helper`."
+          text: {
+            if (!root.helperInstalled)
+              return "The CPU helper is not installed. Run `gaming-mode install-helper` in a terminal, then `gaming-mode cpu auto`."
+            if (root.helperMode === "legacy" && !root.eppOk)
+              return "The CPU helper is outdated and cannot set EPP. Reinstall it with `gaming-mode install-helper`, then `gaming-mode cpu auto`."
+            if (!root.governorOk)
+              return "Governor is not powersave. Click Reapply safe CPU profile."
+            return "EPP is not the safe balance_performance. Click Reapply safe CPU profile."
+          }
           color: root.urgent
           font.family: root.fontFamily
           font.pixelSize: Style.font.bodySmall
@@ -313,9 +328,9 @@ Panel {
 
         Button {
           width: parent.width
-          visible: root.active && !root.governorOk && root.helperInstalled
+          visible: root.active && (!root.governorOk || !root.eppOk) && root.helperInstalled
           enabled: !root.busy
-          text: "Reapply powersave governor"
+          text: "Reapply safe CPU profile"
           foreground: root.fg
           fontFamily: root.fontFamily
           fontSize: Style.font.bodySmall

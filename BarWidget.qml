@@ -55,10 +55,11 @@ BarWidget {
   readonly property bool autoActive: active && reasons.indexOf("gamemode") >= 0
   readonly property bool manualActive: active && reasons.indexOf("manual") >= 0
   readonly property bool cpuMax: state.cpu_profile === "max"
-  readonly property bool helperInstalled: state.helper === "installed"
+  readonly property bool helperInstalled: state.helper !== "absent"
   readonly property bool governorWarning: active && !cpuMax && state.governor !== "" && state.governor !== "powersave"
+  readonly property bool eppWarning: active && !cpuMax && state.epp !== "" && state.epp !== "balance_performance"
 
-  readonly property color activeColor: (cpuMax || governorWarning) ? Color.urgent : Color.accent
+  readonly property color activeColor: (cpuMax || governorWarning || eppWarning) ? Color.urgent : Color.accent
   readonly property string barText: {
     var suffix = cpuMax ? "MAX" : (showLabel && configuredLabel !== "" ? configuredLabel : "")
     if (iconGlyph !== "" && suffix !== "")
@@ -80,7 +81,9 @@ BarWidget {
     if (state.ppd !== "") parts.push("PPD " + state.ppd)
     if (state.governor !== "") parts.push("governor " + state.governor)
     if (governorWarning) parts.push("governor warning")
-    if (active && !helperInstalled) parts.push("CPU helper absent")
+    if (eppWarning) parts.push("EPP warning")
+    if (active && state.helper === "legacy") parts.push("CPU helper outdated")
+    if (active && state.helper === "absent") parts.push("CPU helper absent")
     if (cpuMax) parts.push("MAX CPU")
     if (onBattery) parts.push("battery")
     if (busy) parts.push("working…")

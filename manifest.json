@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.miseriae.game-mode",
   "name": "Game Mode",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "miseriae",
   "license": "MIT",
   "description": "A reversible game-mode toggle for the Omarchy bar: PPD performance with the efficient amd-pstate governor, a live thermal/status panel, and an optional advanced CPU override.",

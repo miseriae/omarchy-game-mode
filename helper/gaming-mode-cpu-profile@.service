@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Set CPU profile for gaming-mode (%i)
+Documentation=file:///usr/local/lib/gaming-mode/set-cpu-profile
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/gaming-mode/set-cpu-profile %i

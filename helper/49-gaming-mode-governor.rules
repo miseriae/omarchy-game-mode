@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Installed by gaming-mode install-helper.
-// Only allows the local desktop user to start the two governor units.
+// Only allows the local desktop user to start the fixed CPU profile units.
 polkit.addRule(function(action, subject) {
   if (action.id !== "org.freedesktop.systemd1.manage-units") {
     return;
@@ -14,7 +14,10 @@ polkit.addRule(function(action, subject) {
 
   var unit = action.lookup("unit");
   if (unit === "gaming-mode-governor@powersave.service" ||
-      unit === "gaming-mode-governor@performance.service") {
+      unit === "gaming-mode-governor@performance.service" ||
+      unit === "gaming-mode-cpu-profile@safe.service" ||
+      unit === "gaming-mode-cpu-profile@max.service" ||
+      unit === "gaming-mode-cpu-profile@governor-powersave.service") {
     return polkit.Result.YES;
   }
 });

@@ -46,11 +46,14 @@ PPD_PATH = "/net/hadess/PowerProfiles"
 PPD_IFACE = "net.hadess.PowerProfiles"
 
 DESIRED_GOVERNOR = "powersave"
+SAFE_EPP = "balance_performance"
 CPU_PROFILES = ("auto", "max")
 VALID_REASONS_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 
 HELPER_SCRIPT = Path("/usr/local/lib/gaming-mode/set-governor")
 HELPER_UNIT = Path("/etc/systemd/system/gaming-mode-governor@.service")
+HELPER_PROFILE_SCRIPT = Path("/usr/local/lib/gaming-mode/set-cpu-profile")
+HELPER_PROFILE_UNIT = Path("/etc/systemd/system/gaming-mode-cpu-profile@.service")
 HELPER_RULE = Path("/etc/polkit-1/rules.d/49-gaming-mode-governor.rules")
 
 THROTTLE_BITS = (
@@ -277,7 +280,7 @@ def on_battery() -> bool:
     return battery_present and not ac_online
 
 
-def helper_available() -> bool:
+def legacy_helper_available() -> bool:
     return (
         HELPER_SCRIPT.is_file()
         and os.access(HELPER_SCRIPT, os.X_OK)
@@ -286,15 +289,32 @@ def helper_available() -> bool:
     )
 
 
+def profile_helper_available() -> bool:
+    return (
+        HELPER_PROFILE_SCRIPT.is_file()
+        and os.access(HELPER_PROFILE_SCRIPT, os.X_OK)
+        and HELPER_PROFILE_UNIT.is_file()
+        and HELPER_RULE.is_file()
+    )
+
+
+def helper_available() -> bool:
+    return profile_helper_available() or legacy_helper_available()
+
+
 def helper_status() -> str:
-    return "installed" if helper_available() else "absent"
+    if profile_helper_available():
+        return "installed"
+    if legacy_helper_available():
+        return "legacy"
+    return "absent"
 
 
 def set_governor(gov: str) -> tuple[bool, str]:
     if gov not in ("powersave", "performance"):
         return False, f"invalid governor: {gov}"
-    if not helper_available():
-        return False, "CPU governor helper is not installed"
+    if not legacy_helper_available():
+        return False, "legacy CPU governor helper is not installed"
     proc = run(
         [
             "systemctl",
@@ -307,6 +327,49 @@ def set_governor(gov: str) -> tuple[bool, str]:
     if proc.returncode == 0:
         return True, ""
     return False, (proc.stderr or proc.stdout).strip() or "systemctl start failed"
+
+
+def set_cpu_profile(profile: str) -> tuple[bool, str]:
+    if profile not in ("safe", "max", "governor-powersave"):
+        return False, f"invalid CPU profile: {profile}"
+    if not profile_helper_available():
+        return False, "CPU profile helper is not installed"
+    proc = run(
+        [
+            "systemctl",
+            "start",
+            "--no-ask-password",
+            f"gaming-mode-cpu-profile@{profile}.service",
+        ],
+        5.0,
+    )
+    if proc.returncode == 0:
+        return True, ""
+    return False, (proc.stderr or proc.stdout).strip() or "systemctl start failed"
+
+
+def apply_safe_profile() -> tuple[bool, str]:
+    if profile_helper_available():
+        return set_cpu_profile("safe")
+    if legacy_helper_available():
+        return set_governor(DESIRED_GOVERNOR)
+    return False, "CPU helper is not installed"
+
+
+def apply_max_profile() -> tuple[bool, str]:
+    if profile_helper_available():
+        return set_cpu_profile("max")
+    if legacy_helper_available():
+        return set_governor("performance")
+    return False, "CPU helper is not installed"
+
+
+def restore_governor_profile() -> tuple[bool, str]:
+    if profile_helper_available():
+        return set_cpu_profile("governor-powersave")
+    if legacy_helper_available():
+        return set_governor(DESIRED_GOVERNOR)
+    return False, "CPU helper is not installed"
 
 
 # ---------------------------------------------------------------------------
@@ -363,6 +426,7 @@ def default_state() -> dict:
         "cpu_profile": "auto",
         "helper": "absent",
         "governor_managed": False,
+        "epp_managed": False,
         "updated": 0,
     }
 
@@ -389,6 +453,7 @@ def load_state() -> dict:
     state["cpu_profile"] = "max" if state.get("cpu_profile") == "max" else "auto"
     state["battery"] = bool(state.get("battery"))
     state["governor_managed"] = bool(state.get("governor_managed"))
+    state["epp_managed"] = bool(state.get("epp_managed"))
     return state
 
 
@@ -479,7 +544,6 @@ def thermal_snapshot() -> dict:
             "tctl_c": _sensor_value(r"Tctl:\s+\+?([0-9.]+)\s*°C", text),
             "tccd1_c": _sensor_value(r"Tccd1:\s+\+?([0-9.]+)\s*°C", text),
             "tccd2_c": _sensor_value(r"Tccd2:\s+\+?([0-9.]+)\s*°C", text),
-            "ppt_w": _sensor_value(r"PPT:\s+([0-9.]+)\s*W", text),
         }
         out["fans"] = {
             "cpu_rpm": _sensor_value(r"cpu_fan:\s+([0-9]+)\s*RPM", text),
@@ -488,6 +552,14 @@ def thermal_snapshot() -> dict:
         edge = _sensor_value(r"edge:\s+\+?([0-9.]+)\s*°C", text)
         if edge is not None:
             out["igpu_temp_c"] = edge
+        # The "PPT" line belongs to amdgpu-pci-0800, not k10temp. Keep it
+        # attached to the iGPU so the panel never labels iGPU power as CPU power.
+        igpu_ppt = _sensor_value(r"PPT:\s+([0-9.]+)\s*W", text)
+        if igpu_ppt is not None:
+            out["igpu_ppt_w"] = igpu_ppt
+        igpu_sclk = _sensor_value(r"sclk:\s+([0-9.]+)\s*GHz", text)
+        if igpu_sclk is not None:
+            out["igpu_sclk_mhz"] = igpu_sclk * 1000.0
 
     for card in glob.glob("/sys/class/drm/card[0-9]*"):
         if not re.fullmatch(r"card\d+", os.path.basename(card)):
@@ -534,7 +606,17 @@ def status_payload(thermal: bool = False) -> dict:
     battery = on_battery()
     helper = helper_status()
     active = bool(state.get("active"))
-    desired = "performance" if state.get("cpu_profile") == "max" else DESIRED_GOVERNOR
+    cpu_profile = state.get("cpu_profile", "auto")
+    desired = "performance" if cpu_profile == "max" else DESIRED_GOVERNOR
+
+    if not active:
+        epp_ok = True
+    elif cpu_profile == "max":
+        epp_ok = energy_pref == "performance"
+    elif helper == "installed":
+        epp_ok = energy_pref == SAFE_EPP
+    else:
+        epp_ok = False
 
     payload = {
         "version": state.get("version", 1),
@@ -546,10 +628,12 @@ def status_payload(thermal: bool = False) -> dict:
         "governor": gov,
         "epp": energy_pref,
         "battery": battery,
-        "cpu_profile": state.get("cpu_profile", "auto"),
+        "cpu_profile": cpu_profile,
         "helper": helper,
         "governor_managed": bool(state.get("governor_managed", False)),
+        "epp_managed": bool(state.get("epp_managed", False)),
         "governor_ok": (not active) or (gov == desired),
+        "epp_ok": epp_ok,
         "ppd_ok": (not active)
         or (not state.get("ppd"))
         or (actual == state.get("ppd")),
@@ -573,11 +657,12 @@ def format_status(payload: dict) -> str:
                 else ""
             ),
         ),
-        "Governor: %s%s; EPP: %s"
+        "Governor: %s%s; EPP: %s%s"
         % (
             payload.get("governor") or "?",
             "" if payload.get("governor_ok") else "  [WARNING]",
             payload.get("epp") or "?",
+            "" if payload.get("epp_ok") else "  [WARNING]",
         ),
         "CPU profile: %s; helper: %s; battery: %s"
         % (
@@ -589,7 +674,13 @@ def format_status(payload: dict) -> str:
 
     gpu = payload.get("gpu")
     if gpu:
-        throttle = ", ".join(gpu.get("throttle") or []) or "none"
+        throttle = ", ".join(gpu.get("throttle") or [])
+        throttle_hex = str(gpu.get("throttle_hex") or "")
+        if throttle == "":
+            if throttle_hex and throttle_hex not in ("0x0", "0x0000000000000000"):
+                throttle = "raw " + throttle_hex
+            else:
+                throttle = "none"
         lines.append(
             "GPU: %s%% %s C %s W %s MHz; throttle: %s"
             % (
@@ -604,14 +695,25 @@ def format_status(payload: dict) -> str:
     cpu = payload.get("cpu")
     if cpu:
         lines.append(
-            "CPU: Tctl %s C, CCD %s/%s C, PPT %s W"
+            "CPU: Tctl %s C, CCD %s/%s C"
             % (
                 _fmt(cpu.get("tctl_c")),
                 _fmt(cpu.get("tccd1_c")),
                 _fmt(cpu.get("tccd2_c")),
-                _fmt(cpu.get("ppt_w")),
             )
         )
+
+    igpu_parts = []
+    if payload.get("igpu_busy_percent") is not None:
+        igpu_parts.append("busy %s%%" % _fmt(payload.get("igpu_busy_percent")))
+    if payload.get("igpu_temp_c") is not None:
+        igpu_parts.append(_fmt(payload.get("igpu_temp_c")) + " C")
+    if payload.get("igpu_ppt_w") is not None:
+        igpu_parts.append(_fmt(payload.get("igpu_ppt_w")) + " W")
+    if payload.get("igpu_sclk_mhz") is not None:
+        igpu_parts.append(_fmt(payload.get("igpu_sclk_mhz")) + " MHz")
+    if igpu_parts:
+        lines.append("iGPU: " + ", ".join(igpu_parts))
 
     fans = payload.get("fans")
     if fans:
@@ -619,9 +721,6 @@ def format_status(payload: dict) -> str:
             "Fans: CPU %s RPM, GPU %s RPM"
             % (_fmt(fans.get("cpu_rpm")), _fmt(fans.get("gpu_rpm")))
         )
-
-    if payload.get("igpu_busy_percent") is not None:
-        lines.append("iGPU busy: %s%%" % _fmt(payload.get("igpu_busy_percent")))
 
     window = payload.get("window")
     if window and window.get("title"):
@@ -666,6 +765,29 @@ def _activate(reason: str, allow_battery: bool) -> int:
                 state["reasons"].append(reason)
             state["battery"] = battery
             state["helper"] = helper_status()
+
+            # Adding a reason is also a good moment to self-heal if the helper
+            # was installed after the session started or the profile drifted.
+            profile = "max" if state.get("cpu_profile") == "max" else "safe"
+            desired_governor = "performance" if profile == "max" else DESIRED_GOVERNOR
+            desired_epp = "performance" if profile == "max" else SAFE_EPP
+            if profile_helper_available():
+                if governor() != desired_governor or epp() != desired_epp:
+                    ok, error = set_cpu_profile(profile)
+                    if ok:
+                        state["governor_managed"] = True
+                        state["epp_managed"] = True
+                    else:
+                        log().warning("could not reapply CPU profile %s: %s", profile, error)
+            elif legacy_helper_available() and governor() != desired_governor:
+                ok, error = set_governor(desired_governor)
+                if ok:
+                    state["governor_managed"] = True
+                else:
+                    log().warning("could not reapply governor %s: %s", desired_governor, error)
+
+            state["governor"] = governor()
+            state["epp"] = epp()
             save_state(state)
             ipc_refresh()
             print(f"Game mode already active; added reason: {reason}.")
@@ -682,19 +804,34 @@ def _activate(reason: str, allow_battery: bool) -> int:
             return 4
 
         current_governor = governor()
+        current_epp = epp()
         governor_managed = False
-        if current_governor != DESIRED_GOVERNOR:
-            ok, error = set_governor(DESIRED_GOVERNOR)
+        epp_managed = False
+        if profile_helper_available():
+            ok, error = set_cpu_profile("safe")
             if ok:
                 governor_managed = True
-                current_governor = governor()
+                epp_managed = True
             else:
-                log().warning(
-                    "governor is %s; could not set %s: %s",
-                    current_governor or "unknown",
-                    DESIRED_GOVERNOR,
-                    error,
-                )
+                log().warning("could not apply safe CPU profile: %s", error)
+        elif legacy_helper_available():
+            if current_governor != DESIRED_GOVERNOR:
+                ok, error = set_governor(DESIRED_GOVERNOR)
+                if ok:
+                    governor_managed = True
+                else:
+                    log().warning(
+                        "governor is %s; could not set %s: %s",
+                        current_governor or "unknown",
+                        DESIRED_GOVERNOR,
+                        error,
+                    )
+        else:
+            log().warning("CPU helper is not installed; governor/EPP left unchanged")
+
+        current_governor = governor()
+        current_epp = epp()
+        helper = helper_status()
 
         state.update(
             {
@@ -703,22 +840,36 @@ def _activate(reason: str, allow_battery: bool) -> int:
                 "ppd": "performance",
                 "baseline": baseline,
                 "governor": current_governor,
-                "epp": epp(),
+                "epp": current_epp,
                 "battery": battery,
                 "cpu_profile": "auto",
-                "helper": helper_status(),
+                "helper": helper,
                 "governor_managed": governor_managed,
+                "epp_managed": epp_managed,
             }
         )
         save_state(state)
         ipc_refresh()
 
-        if current_governor != DESIRED_GOVERNOR:
-            notify(
-                "Game mode: CPU governor not applied",
-                "The CPU helper is not installed. Run `gaming-mode install-helper` "
-                "in a terminal, then `gaming-mode cpu auto`.",
-            )
+        if current_governor != DESIRED_GOVERNOR or (
+            helper in ("installed", "legacy") and current_epp != SAFE_EPP
+        ) or helper == "absent":
+            if helper == "legacy":
+                detail = (
+                    "The CPU helper is outdated and cannot set EPP. Reinstall it "
+                    "with `gaming-mode install-helper`, then `gaming-mode cpu auto`."
+                )
+            elif helper == "absent":
+                detail = (
+                    "The CPU helper is not installed. Run `gaming-mode install-helper` "
+                    "in a terminal, then `gaming-mode cpu auto`."
+                )
+            else:
+                detail = (
+                    "The safe CPU profile was not fully applied. Run "
+                    "`gaming-mode cpu auto` or reinstall the helper."
+                )
+            notify("Game mode: CPU profile not fully applied", detail)
 
         if battery:
             notify(
@@ -770,16 +921,17 @@ def _deactivate(force: bool, reason: str | None, quiet: bool = False) -> int:
 
         if (
             state.get("governor_managed")
+            or state.get("epp_managed")
             or state.get("cpu_profile") == "max"
             or governor() == "performance"
         ):
             if helper_available():
-                ok, error = set_governor(DESIRED_GOVERNOR)
+                ok, error = restore_governor_profile()
                 if not ok:
-                    log().warning("could not restore governor %s: %s", DESIRED_GOVERNOR, error)
+                    log().warning("could not restore governor profile: %s", error)
             else:
                 log().warning(
-                    "governor is performance but the CPU helper is not installed; "
+                    "governor/EPP changed but the CPU helper is not installed; "
                     "install it with `gaming-mode install-helper`"
                 )
 
@@ -794,6 +946,7 @@ def _deactivate(force: bool, reason: str | None, quiet: bool = False) -> int:
                 "cpu_profile": "auto",
                 "helper": helper_status(),
                 "governor_managed": False,
+                "epp_managed": False,
             }
         )
         save_state(state)
@@ -813,30 +966,34 @@ def _set_cpu_profile(mode: str, allow_battery: bool) -> int:
         if mode == "max":
             if on_battery() and not allow_battery:
                 message = (
-                    "On battery: the performance governor will drain faster. "
+                    "On battery: the performance profile will drain faster. "
                     "Use --allow-battery after confirming in the panel."
                 )
                 notify("MAX CPU needs confirmation", "On battery. Confirm in the Game Mode panel.")
                 print(message, file=sys.stderr)
                 return 3
 
-            if not helper_available():
-                message = (
-                    "CPU governor helper is not installed. Run "
-                    "`gaming-mode install-helper` in a terminal."
+            if profile_helper_available():
+                ok, error = set_cpu_profile("max")
+            elif legacy_helper_available():
+                ok, error = set_governor("performance")
+            else:
+                print(
+                    "CPU helper is not installed. Run `gaming-mode install-helper` "
+                    "in a terminal.",
+                    file=sys.stderr,
                 )
-                print(message, file=sys.stderr)
                 return 5
 
-            ok, error = set_governor("performance")
             if not ok:
-                print(f"Could not set the performance governor: {error}", file=sys.stderr)
+                print(f"Could not set the MAX CPU profile: {error}", file=sys.stderr)
                 return 4
 
             state.update(
                 {
                     "cpu_profile": "max",
                     "governor_managed": True,
+                    "epp_managed": profile_helper_available(),
                     "governor": governor(),
                     "epp": epp(),
                     "helper": helper_status(),
@@ -844,18 +1001,29 @@ def _set_cpu_profile(mode: str, allow_battery: bool) -> int:
             )
             save_state(state)
             ipc_refresh()
-            print("CPU override on (performance governor).")
+            print("CPU override on (performance governor/EPP).")
             return 0
 
-        if helper_available():
+        if profile_helper_available():
+            ok, error = set_cpu_profile("safe")
+        elif legacy_helper_available():
             ok, error = set_governor(DESIRED_GOVERNOR)
-            if not ok:
-                log().warning("could not set powersave governor: %s", error)
+        else:
+            print(
+                "CPU helper is not installed. Run `gaming-mode install-helper` "
+                "in a terminal.",
+                file=sys.stderr,
+            )
+            return 5
+
+        if not ok:
+            log().warning("could not set safe CPU profile: %s", error)
 
         state.update(
             {
                 "cpu_profile": "auto",
-                "governor_managed": False,
+                "governor_managed": True,
+                "epp_managed": profile_helper_available(),
                 "governor": governor(),
                 "epp": epp(),
                 "helper": helper_status(),
