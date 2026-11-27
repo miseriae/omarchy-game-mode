@@ -76,9 +76,9 @@ Add this to ~/.config/hypr/bindings.lua (and reload Hyprland):
   o.bind("SUPER + SHIFT + F12", "Toggle game mode", "$bin_dir/gaming-mode toggle --reason manual")
 
 Install/enable the bar widget if the marketplace did not:
-  omarchy plugin enable miseriae.game-mode
+  omarchy plugin enable io.github.miseriae.game-mode
   # optional placement:
-  omarchy bar move miseriae.game-mode --section right
+  omarchy bar move io.github.miseriae.game-mode --section right
 
 The safe CPU governor requires the narrow root helper. Run this once in a
 terminal and enter your password:

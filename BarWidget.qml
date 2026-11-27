@@ -13,7 +13,7 @@ import qs.Ui
 // disabled until its narrow systemd/polkit helper is installed.
 BarWidget {
   id: root
-  moduleName: "miseriae.game-mode"
+  moduleName: "io.github.miseriae.game-mode"
 
   readonly property string iconGlyph: String(setting("icon", "󰊗"))
   readonly property string configuredLabel: String(setting("label", ""))
@@ -313,7 +313,7 @@ BarWidget {
   }
 
   ShellIpc {
-    target: "miseriae.game-mode"
+    target: "io.github.miseriae.game-mode"
     function refresh() { root.refresh() }
     function toggle() { root.toggle() }
     function open() { root.open() }

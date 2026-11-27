@@ -4,7 +4,7 @@
 
 A reversible game-mode controller and Omarchy bar widget for hybrid laptops.
 
-The default game-mode profile is intentionally conservative:
+The default game-mode profile is:
 
 - PPD profile **performance** (platform profile, fans, EPP)
 - CPU governor **powersave** (the load-scaling governor)
@@ -85,12 +85,14 @@ omarchy plugin add https://github.com/miseriae/omarchy-game-mode --enable
 ```
 
 The plugin is a `bar-widget`; the widget alone does not install the user
-service or the root helper.
+service or the root helper. The widget needs the user service from step 2; the
+advertised safe governor needs the helper from step 4. Step 3 is the optional
+keybind.
 
 ### 2. Run the user-level setup
 
 ```sh
-PLUGIN_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/miseriae.game-mode"
+PLUGIN_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/io.github.miseriae.game-mode"
 "$PLUGIN_DIR/install-user.sh"
 ```
 
@@ -103,7 +105,12 @@ The script:
 - prints the keybind, bar, helper, and `cpu auto` commands
 
 It does not use `sudo`/`pkexec` and does not edit `bindings.lua` or
-`shell.json`.
+`shell.json`. It backs up an existing CLI link, `gamemode.ini`, and recovery
+unit instead of replacing them silently.
+
+The setup script prints the absolute CLI path. The examples below use
+`gaming-mode`; Omarchy normally has `~/.local/bin` on `PATH`. If yours does not,
+use the absolute path printed by the script.
 
 ### 3. Add the keybind
 
@@ -141,7 +148,9 @@ Then apply it to the current session:
 gaming-mode cpu auto
 ```
 
-Or open the Game Mode panel and click **Reapply powersave governor**.
+`cpu auto` requires an active game-mode session. If game mode is off, enable the
+widget first; otherwise the helper is used on the next game start. You can also
+open the Game Mode panel and click **Reapply powersave governor**.
 
 The helper currently sets the CPU scaling governor only. PPD continues to
 manage EPP: the `performance` profile sets EPP `performance`, and the baseline
@@ -150,11 +159,11 @@ governor to `performance` for the session.
 
 ### 5. Confirm the bar widget
 
-If it is not on the bar:
+The `--enable` install normally places it on the bar. If it is not there:
 
 ```sh
-omarchy plugin enable miseriae.game-mode
-omarchy bar move miseriae.game-mode --section right
+omarchy plugin enable io.github.miseriae.game-mode
+omarchy bar move io.github.miseriae.game-mode --section right
 ```
 
 ## Usage
@@ -188,12 +197,12 @@ activation coexist. The last reason restores the PPD baseline.
 ## Widget settings
 
 ```sh
-omarchy bar set miseriae.game-mode icon 󰊗
-omarchy bar set miseriae.game-mode label GAME
-omarchy bar set miseriae.game-mode showLabel true
-omarchy bar set miseriae.game-mode pollInterval 60
-omarchy bar set miseriae.game-mode confirmBattery true
-omarchy bar set miseriae.game-mode showAdvanced true
+omarchy bar set io.github.miseriae.game-mode icon 󰊗
+omarchy bar set io.github.miseriae.game-mode label GAME
+omarchy bar set io.github.miseriae.game-mode showLabel true
+omarchy bar set io.github.miseriae.game-mode pollInterval 60
+omarchy bar set io.github.miseriae.game-mode confirmBattery true
+omarchy bar set io.github.miseriae.game-mode showAdvanced true
 ```
 
 Left click toggles manual mode when no game is active, and opens the panel when
@@ -225,9 +234,13 @@ requires a second confirmation. On battery it also requires confirmation.
   `privilege`, and `service-management` capabilities because of the user setup
   script, the root helper, and the systemd units. These are documented above
   and are intentional, narrow, user-initiated pieces.
+- Marketplace approval is a listing decision, not a security audit,
+  certification, or endorsement. Review the source and the helper before
+  enabling it.
 
 ## Marketplace metadata
 
+- Plugin ID: `io.github.miseriae.game-mode`
 - Category: `System`
 - Tags: `bar`, `games`, `power-management`
 - Preview: `preview.png`
@@ -239,8 +252,8 @@ requires a second confirmation. On battery it also requires confirmation.
 gaming-mode off --force
 gaming-mode uninstall-helper      # if installed; restores powersave first
 
-omarchy plugin disable miseriae.game-mode
-omarchy plugin remove miseriae.game-mode
+omarchy plugin disable io.github.miseriae.game-mode
+omarchy plugin remove io.github.miseriae.game-mode
 
 rm -f ~/.local/bin/gaming-mode
 rm -f ~/.config/gamemode.ini

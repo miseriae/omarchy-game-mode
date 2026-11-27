@@ -11,8 +11,8 @@ import qs.Ui
 // live `gaming-mode status --json --thermal` read.
 Panel {
   id: root
-  moduleName: "miseriae.game-mode"
-  ipcTarget: "miseriae.game-mode"
+  moduleName: "io.github.miseriae.game-mode"
+  ipcTarget: "io.github.miseriae.game-mode"
   manageIpc: false
 
   property var anchorItem: null

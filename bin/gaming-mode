@@ -337,7 +337,7 @@ def ipc_refresh() -> None:
         return
     try:
         subprocess.Popen(
-            [binary, "-q", "miseriae.game-mode", "refresh"],
+            [binary, "-q", "io.github.miseriae.game-mode", "refresh"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
