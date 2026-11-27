@@ -2,6 +2,10 @@
 
 ![Game Mode panel](preview.png)
 
+On the desktop:
+
+![Game Mode panel on the Omarchy bar](preview-screen.png)
+
 A reversible game-mode controller and Omarchy bar widget for hybrid laptops.
 
 The default game-mode profile is:
@@ -38,6 +42,9 @@ frequency (about 4.25 GHz on the 7940HX). It is session-only and reversible.
 - Collapsed Advanced section with a session-only COOL CPU profile (EPP
   `power` + 80% max frequency) and a performance-governor MAX CPU override.
   Both are off by default and restored on exit; MAX CPU requires confirmation.
+- Persistent defaults: choose safe/cool for new GameMode sessions and optionally
+  apply COOL automatically after a shader-compilation delay. `gaming-mode
+  doctor` checks helper, PPD, profiles, GameMode, auto-COOL, and telemetry.
 - Event-driven updates: the service writes state and pushes an Omarchy shell
   IPC refresh. The bar does not poll `nvidia-smi`; thermal data is read only
   when the panel opens.
@@ -210,6 +217,37 @@ On a G713PV (Ryzen 9 7940HX + RTX 4060), a 4.2 GHz test cap (the profile uses
 2460 MHz / 89–98 W without `SW thermal` throttling. The game was GPU-bound, so
 the cap did not reduce FPS. Results will vary with the game and chassis.
 
+#### Persistent defaults and automatic COOL
+
+The default profile and an optional delayed COOL are stored in
+`~/.config/gaming-mode/config.json`:
+
+```sh
+gaming-mode config show
+gaming-mode config set default_cpu_profile safe   # or cool
+gaming-mode config set auto_cool_delay_s 45       # 0 disables
+```
+
+`auto_cool_delay_s` starts the session on the safe profile and applies COOL after
+the delay, provided the user has not selected `max`, `cool`, or `auto` in the
+meantime. It is intended to let shader compilation/loading use full CPU boost and
+then move to the cooler profile for gameplay. Turning game mode off, or running
+`gaming-mode cpu auto`, cancels a pending timer.
+
+The plugin default is `safe` with auto-COOL disabled. A helper from before 0.4.0
+cannot apply COOL; the timer is not scheduled in that case.
+
+#### Doctor
+
+```sh
+gaming-mode doctor
+```
+
+Checks the helper and its COOL capability, PPD, governor/EPP/max-frequency,
+GameMode daemon, stale state, auto-COOL timer, `gamemode.ini` hooks, the
+`gamemodeauto` preload, and GPU/CPU telemetry. Warnings do not block the exit;
+missing/broken helper pieces return exit status 1.
+
 ### 5. Confirm the bar widget
 
 The `--enable` install normally places it on the bar. If it is not there:
@@ -230,6 +268,9 @@ gaming-mode status --json --thermal
 gaming-mode cpu cool                  # EPP power + 80% max frequency
 gaming-mode cpu max --allow-battery   # Advanced helper required
 gaming-mode cpu auto
+gaming-mode config show
+gaming-mode config set auto_cool_delay_s 45
+gaming-mode doctor
 gaming-mode recover
 ```
 
@@ -254,10 +295,14 @@ activation coexist. The last reason restores the PPD baseline.
 omarchy bar set io.github.miseriae.game-mode icon 󰊗
 omarchy bar set io.github.miseriae.game-mode label GAME
 omarchy bar set io.github.miseriae.game-mode showLabel true
+omarchy bar set io.github.miseriae.game-mode iconScale 1.33
 omarchy bar set io.github.miseriae.game-mode pollInterval 60
 omarchy bar set io.github.miseriae.game-mode confirmBattery true
 omarchy bar set io.github.miseriae.game-mode showAdvanced true
 ```
+
+`iconScale` is clamped to 0.8–2.0; the default 1.33 renders the 12 px glyph at
+16 px for the 󰊗 shape.
 
 Left click toggles manual mode when no game is active, and opens the panel when
 GameMode already activated automatically. Middle click refreshes. Right click
@@ -266,7 +311,8 @@ opens the panel.
 The panel shows the actual governor and EPP for the active profile. The
 Advanced section offers COOL CPU (EPP `power` + 80% max frequency) and MAX CPU
 (performance governor/EPP, confirmation required). Both are session-only. The
-bar label shows `COOL` or `MAX` while those profiles are active.
+bar stays icon-only; the active profile uses the accent/urgent color and the
+tooltip/panel carries the `COOL CPU` / `MAX CPU` text.
 
 ## Permissions and security
 
@@ -300,7 +346,7 @@ bar label shows `COOL` or `MAX` while those profiles are active.
 ## Marketplace metadata
 
 - Plugin ID: `io.github.miseriae.game-mode`
-- Version: `0.4.0`
+- Version: `0.5.0`
 - Category: `System`
 - Tags: `bar`, `games`, `power-management`
 - Preview: `preview.png`

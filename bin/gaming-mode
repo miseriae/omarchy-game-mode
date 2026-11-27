@@ -40,7 +40,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 APP = "gaming-mode"
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 PPD_NAME = "net.hadess.PowerProfiles"
 PPD_PATH = "/net/hadess/PowerProfiles"
@@ -51,6 +51,8 @@ SAFE_EPP = "balance_performance"
 COOL_EPP = "power"
 COOL_MAX_PCT = 80
 CPU_PROFILES = ("auto", "cool", "max")
+CONFIG_DEFAULTS = {"default_cpu_profile": "safe", "auto_cool_delay_s": 0}
+AUTO_COOL_UNIT = "gaming-mode-autocool"
 VALID_REASONS_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 
 HELPER_SCRIPT = Path("/usr/local/lib/gaming-mode/set-governor")
@@ -87,6 +89,17 @@ def state_dir() -> Path:
 
 def state_file() -> Path:
     return state_dir() / "state.json"
+
+
+def config_dir() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME")
+    if not base:
+        base = os.path.join(os.path.expanduser("~"), ".config")
+    return Path(base) / APP
+
+
+def config_file() -> Path:
+    return config_dir() / "config.json"
 
 
 def lock_file() -> Path:
@@ -180,6 +193,50 @@ def to_number(value: str) -> float | None:
         return float(text)
     except (TypeError, ValueError):
         return None
+
+
+def load_config() -> dict:
+    config = dict(CONFIG_DEFAULTS)
+    try:
+        raw = json.loads(config_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return config
+    if not isinstance(raw, dict):
+        return config
+
+    profile = str(raw.get("default_cpu_profile", config["default_cpu_profile"]))
+    if profile in ("safe", "cool"):
+        config["default_cpu_profile"] = profile
+
+    try:
+        delay = int(raw.get("auto_cool_delay_s", config["auto_cool_delay_s"]))
+    except (TypeError, ValueError):
+        delay = config["auto_cool_delay_s"]
+    config["auto_cool_delay_s"] = max(0, min(300, delay))
+    return config
+
+
+def save_config(config: dict) -> None:
+    d = config_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(d, 0o700)
+    except OSError:
+        pass
+
+    target = config_file()
+    fd, tmp = tempfile.mkstemp(prefix=".config-", suffix=".json", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(config, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, target)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -405,6 +462,43 @@ def restore_governor_profile() -> tuple[bool, str]:
     if legacy_helper_available():
         return set_governor(DESIRED_GOVERNOR)
     return False, "CPU helper is not installed"
+
+
+def auto_cool_active() -> bool:
+    proc = run(
+        ["systemctl", "--user", "is-active", f"{AUTO_COOL_UNIT}.timer"],
+        2.0,
+    )
+    return proc.returncode == 0 and proc.stdout.strip() == "active"
+
+
+def cancel_auto_cool() -> None:
+    run(["systemctl", "--user", "stop", f"{AUTO_COOL_UNIT}.timer"], 3.0)
+    run(["systemctl", "--user", "stop", f"{AUTO_COOL_UNIT}.service"], 3.0)
+
+
+def schedule_auto_cool(delay_s: int) -> tuple[bool, str]:
+    cancel_auto_cool()
+    cli = str(Path(__file__).resolve())
+    proc = run(
+        [
+            "systemd-run",
+            "--user",
+            "--on-active",
+            str(max(1, int(delay_s))),
+            "--unit",
+            AUTO_COOL_UNIT,
+            "--collect",
+            cli,
+            "cpu",
+            "cool",
+            "--automatic",
+        ],
+        5.0,
+    )
+    if proc.returncode == 0:
+        return True, ""
+    return False, (proc.stderr or proc.stdout).strip() or "systemd-run failed"
 
 
 # ---------------------------------------------------------------------------
@@ -674,6 +768,7 @@ def status_payload(thermal: bool = False) -> dict:
     hw_max = cpu_hw_max_freq()
     cool_limit = hw_max * COOL_MAX_PCT / 100.0 if hw_max is not None else None
     cool_supported = helper_cool_available()
+    config = load_config()
 
     if not active:
         epp_ok = True
@@ -711,6 +806,9 @@ def status_payload(thermal: bool = False) -> dict:
         "cpu_max_freq_limit_mhz": cool_limit,
         "cool_ok": cool_ok,
         "cool_supported": cool_supported,
+        "default_cpu_profile": config["default_cpu_profile"],
+        "auto_cool_delay_s": config["auto_cool_delay_s"],
+        "auto_cool_active": (auto_cool_active() if active else False),
         "helper": helper,
         "governor_managed": bool(state.get("governor_managed", False)),
         "epp_managed": bool(state.get("epp_managed", False)),
@@ -756,6 +854,12 @@ def format_status(payload: dict) -> str:
             ),
             payload.get("helper") or "?",
             "yes" if payload.get("battery") else "no",
+        ),
+        "Defaults: CPU %s; auto COOL %ss%s"
+        % (
+            payload.get("default_cpu_profile") or "?",
+            _fmt(payload.get("auto_cool_delay_s")) if payload.get("auto_cool_delay_s") is not None else "?",
+            " (pending)" if payload.get("auto_cool_active") else "",
         ),
     ]
 
@@ -906,17 +1010,26 @@ def _activate(reason: str, allow_battery: bool) -> int:
             print("Could not set the performance power profile.", file=sys.stderr)
             return 4
 
+        config = load_config()
+        profile = config["default_cpu_profile"]
+        if profile == "cool" and not helper_cool_available():
+            log().warning(
+                "COOL default requested but the CPU helper does not support it; using safe"
+            )
+            profile = "safe"
+        desired_epp = COOL_EPP if profile == "cool" else SAFE_EPP
+
         current_governor = governor()
         current_epp = epp()
         governor_managed = False
         epp_managed = False
         if profile_helper_available():
-            ok, error = set_cpu_profile("safe")
+            ok, error = set_cpu_profile(profile)
             if ok:
                 governor_managed = True
                 epp_managed = True
             else:
-                log().warning("could not apply safe CPU profile: %s", error)
+                log().warning("could not apply %s CPU profile: %s", profile, error)
         elif legacy_helper_available():
             if current_governor != DESIRED_GOVERNOR:
                 ok, error = set_governor(DESIRED_GOVERNOR)
@@ -935,6 +1048,7 @@ def _activate(reason: str, allow_battery: bool) -> int:
         current_governor = governor()
         current_epp = epp()
         helper = helper_status()
+        cool_ok = profile == "cool" and cool_max_ok()
 
         state.update(
             {
@@ -945,7 +1059,7 @@ def _activate(reason: str, allow_battery: bool) -> int:
                 "governor": current_governor,
                 "epp": current_epp,
                 "battery": battery,
-                "cpu_profile": "auto",
+                "cpu_profile": "cool" if profile == "cool" else "auto",
                 "helper": helper,
                 "governor_managed": governor_managed,
                 "epp_managed": epp_managed,
@@ -954,9 +1068,24 @@ def _activate(reason: str, allow_battery: bool) -> int:
         save_state(state)
         ipc_refresh()
 
-        if current_governor != DESIRED_GOVERNOR or (
-            helper in ("installed", "legacy") and current_epp != SAFE_EPP
-        ) or helper == "absent":
+        auto_cool_delay = config["auto_cool_delay_s"]
+        if profile == "safe" and auto_cool_delay > 0 and helper_cool_available():
+            ok, error = schedule_auto_cool(auto_cool_delay)
+            if not ok:
+                log().warning("could not schedule automatic COOL: %s", error)
+            else:
+                log().info(
+                    "scheduled automatic COOL in %s seconds", auto_cool_delay
+                )
+        else:
+            cancel_auto_cool()
+
+        if (
+            current_governor != DESIRED_GOVERNOR
+            or (helper in ("installed", "legacy") and current_epp != desired_epp)
+            or (profile == "cool" and not cool_ok)
+            or helper == "absent"
+        ):
             if helper == "legacy":
                 detail = (
                     "The CPU helper is outdated and cannot set EPP. Reinstall it "
@@ -969,8 +1098,9 @@ def _activate(reason: str, allow_battery: bool) -> int:
                 )
             else:
                 detail = (
-                    "The safe CPU profile was not fully applied. Run "
+                    "The %s CPU profile was not fully applied. Run "
                     "`gaming-mode cpu auto` or reinstall the helper."
+                    % ("COOL" if profile == "cool" else "safe")
                 )
             notify("Game mode: CPU profile not fully applied", detail)
 
@@ -1038,6 +1168,7 @@ def _deactivate(force: bool, reason: str | None, quiet: bool = False) -> int:
                     "install it with `gaming-mode install-helper`"
                 )
 
+        cancel_auto_cool()
         state.update(
             {
                 "active": False,
@@ -1059,12 +1190,20 @@ def _deactivate(force: bool, reason: str | None, quiet: bool = False) -> int:
         return 0
 
 
-def _set_cpu_profile(mode: str, allow_battery: bool) -> int:
+def _set_cpu_profile(mode: str, allow_battery: bool, automatic: bool = False) -> int:
     with locked():
         state = load_state()
         if not state["active"]:
+            if automatic:
+                return 0
             print("Game mode must be active before changing the CPU profile.", file=sys.stderr)
             return 4
+
+        if automatic:
+            if state.get("cpu_profile") != "auto":
+                return 0
+        else:
+            cancel_auto_cool()
 
         if mode == "cool":
             ok, error = apply_cool_profile()
@@ -1186,7 +1325,271 @@ def cmd_toggle(args: argparse.Namespace) -> int:
 
 
 def cmd_cpu(args: argparse.Namespace) -> int:
-    return _set_cpu_profile(args.mode, args.allow_battery)
+    return _set_cpu_profile(
+        args.mode, args.allow_battery, getattr(args, "automatic", False)
+    )
+
+
+def cmd_config(args: argparse.Namespace) -> int:
+    config = load_config()
+    if args.action == "show":
+        out = {"path": str(config_file()), **config}
+        print(json.dumps(out, indent=2, sort_keys=True))
+        return 0
+
+    key = args.key or ""
+    value = args.value
+    if key not in CONFIG_DEFAULTS or value is None:
+        print(
+            "Usage: gaming-mode config set default_cpu_profile safe|cool\n"
+            "       gaming-mode config set auto_cool_delay_s 0..300",
+            file=sys.stderr,
+        )
+        return 2
+
+    if key == "default_cpu_profile":
+        text = str(value)
+        if text not in ("safe", "cool"):
+            print("default_cpu_profile must be safe or cool", file=sys.stderr)
+            return 2
+        config[key] = text
+    else:
+        try:
+            delay = int(value)
+        except ValueError:
+            print("auto_cool_delay_s must be an integer", file=sys.stderr)
+            return 2
+        if delay < 0 or delay > 300:
+            print("auto_cool_delay_s must be between 0 and 300", file=sys.stderr)
+            return 2
+        config[key] = delay
+
+    save_config(config)
+
+    if key == "auto_cool_delay_s":
+        state = load_state()
+        if (
+            state.get("active")
+            and state.get("cpu_profile") == "auto"
+            and config["auto_cool_delay_s"] > 0
+            and helper_cool_available()
+        ):
+            ok, error = schedule_auto_cool(config["auto_cool_delay_s"])
+            if not ok:
+                log().warning("could not schedule automatic COOL: %s", error)
+        elif config["auto_cool_delay_s"] == 0:
+            cancel_auto_cool()
+
+    ipc_refresh()
+    print("%s = %s" % (key, config[key]))
+    return 0
+
+
+def _doctor_line(lines: list[str], level: str, message: str) -> None:
+    lines.append(f"[{level.upper()}] {message}")
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    lines: list[str] = []
+    fails = 0
+    config = load_config()
+    _doctor_line(lines, "ok", f"gaming-mode {VERSION}")
+    _doctor_line(
+        lines,
+        "ok",
+        "config: default=%s auto_cool=%ss (%s)"
+        % (
+            config["default_cpu_profile"],
+            config["auto_cool_delay_s"],
+            config_file(),
+        ),
+    )
+
+    helper = helper_status()
+    if helper == "installed":
+        if helper_cool_available():
+            _doctor_line(lines, "ok", "CPU helper installed (safe/cool/max)")
+        else:
+            _doctor_line(
+                lines,
+                "warn",
+                "CPU helper installed but does not support COOL; reinstall with install-helper",
+            )
+            fails += 1
+    elif helper == "legacy":
+        _doctor_line(
+            lines,
+            "warn",
+            "legacy CPU helper; reinstall with install-helper for EPP/COOL",
+        )
+        fails += 1
+    else:
+        _doctor_line(lines, "fail", "CPU helper is not installed")
+        fails += 1
+
+    if not HELPER_PROFILE_UNIT.is_file():
+        _doctor_line(lines, "warn", "CPU profile systemd unit is missing")
+        fails += 1
+    if not HELPER_RULE.is_file():
+        _doctor_line(lines, "fail", "polkit rule is missing")
+        fails += 1
+
+    payload = status_payload(thermal=True)
+    active = bool(payload.get("active"))
+    gamemode = run(["gamemoded", "-s"], 2.0).stdout.strip() or "unknown"
+    _doctor_line(lines, "ok", f"GameMode daemon: {gamemode}")
+
+    gamemode_ini = Path(os.path.expanduser("~/.config/gamemode.ini"))
+    if gamemode_ini.is_file():
+        text = read_text(gamemode_ini)
+        if re.search(r"^\s*(desiredgov|defaultgov)\s*=", text, re.M):
+            _doctor_line(
+                lines,
+                "warn",
+                "gamemode.ini sets desiredgov/defaultgov; GameMode's cpugovctl is not authorized. "
+                "The gaming-mode helper already sets the governor; remove those keys to reduce daemon errors.",
+            )
+        if "gaming-mode" not in text or "[custom]" not in text:
+            _doctor_line(
+                lines,
+                "warn",
+                "gamemode.ini custom start/end hooks are missing; re-run install-user.sh",
+            )
+    else:
+        _doctor_line(lines, "warn", "~/.config/gamemode.ini is missing")
+
+    if active:
+        if payload.get("governor_ok") is False:
+            _doctor_line(
+                lines,
+                "fail",
+                "governor is %s, expected powersave" % (payload.get("governor") or "unknown"),
+            )
+            fails += 1
+        else:
+            _doctor_line(lines, "ok", "governor powersave")
+        if payload.get("epp_ok") is False:
+            _doctor_line(
+                lines,
+                "warn",
+                "EPP is %s for profile %s; expected %s"
+                % (
+                    payload.get("epp") or "unknown",
+                    payload.get("cpu_profile") or "unknown",
+                    "power" if payload.get("cpu_profile") == "cool" else "balance_performance",
+                ),
+            )
+        else:
+            _doctor_line(lines, "ok", "EPP %s" % (payload.get("epp") or "unknown"))
+        if payload.get("cpu_profile") == "cool" and payload.get("cool_ok") is False:
+            _doctor_line(lines, "fail", "COOL max-frequency cap is not applied")
+            fails += 1
+
+        if payload.get("ppd_ok") is False:
+            _doctor_line(
+                lines,
+                "warn",
+                "PPD is %s, state expected %s"
+                % (payload.get("ppd") or "unknown", payload.get("ppd_set") or "unknown"),
+            )
+        else:
+            _doctor_line(lines, "ok", "PPD %s" % (payload.get("ppd") or "unknown"))
+
+        timer_active = auto_cool_active()
+        delay = config["auto_cool_delay_s"]
+        if delay > 0 and payload.get("cpu_profile") == "auto":
+            if timer_active:
+                _doctor_line(lines, "ok", f"automatic COOL pending in {delay}s")
+            else:
+                _doctor_line(
+                    lines,
+                    "warn",
+                    f"auto COOL is configured for {delay}s but no timer is active",
+                )
+    else:
+        _doctor_line(lines, "ok", "game mode is off; no active CPU profile")
+
+    game_window = payload.get("window")
+    if active and game_window is None and "inactive" in gamemode:
+        _doctor_line(
+            lines,
+            "warn",
+            "state is active but GameMode is inactive and no fullscreen window is active; "
+            "run `gaming-mode recover` if this is stale",
+        )
+
+    gm_log = run(
+        ["journalctl", "--user", "-u", "gamemoded", "--since", "-30 min", "--no-pager", "-o", "cat"],
+        3.0,
+    )
+    if gm_log.returncode == 0:
+        text = gm_log.stdout
+        if "Not authorized" in text:
+            _doctor_line(
+                lines,
+                "warn",
+                "gamemoded log has 'Not authorized' cpugovctl/split-lock attempts; the gaming-mode helper covers the governor",
+            )
+        if "libgamemode" in text or "gamemodeauto" in text:
+            _doctor_line(
+                lines,
+                "warn",
+                "gamemoded log has a gamemodeauto/libgamemode preload error; "
+                "the daemon and custom hooks still work. See README troubleshooting.",
+            )
+
+    gpu = payload.get("gpu")
+    if gpu:
+        throttle = ", ".join(gpu.get("throttle") or []) or "none"
+        raw = str(gpu.get("throttle_hex") or "")
+        if throttle == "none" and raw and raw not in ("0x0", "0x0000000000000000"):
+            throttle = "raw " + raw
+        level = "warn" if "thermal" in throttle.lower() else "ok"
+        _doctor_line(
+            lines,
+            level,
+            "GPU: %s%%, %s C, %s W, %s MHz, throttle=%s"
+            % (
+                _fmt(gpu.get("util_percent")),
+                _fmt(gpu.get("temp_c")),
+                _fmt(gpu.get("power_w")),
+                _fmt(gpu.get("clock_mhz")),
+                throttle,
+            ),
+        )
+    else:
+        _doctor_line(lines, "warn", "NVIDIA GPU telemetry unavailable")
+
+    if payload.get("fans") or payload.get("cpu"):
+        _doctor_line(
+            lines,
+            "ok",
+            "CPU/fan telemetry available (Tctl %s C)"
+            % _fmt((payload.get("cpu") or {}).get("tctl_c")),
+        )
+    else:
+        _doctor_line(lines, "warn", "CPU/fan telemetry unavailable")
+
+    print("\n".join(lines))
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "ok": fails == 0,
+                    "version": VERSION,
+                    "checks": lines,
+                    "config": config,
+                    "state": {
+                        "active": active,
+                        "reasons": payload.get("reasons", []),
+                        "cpu_profile": payload.get("cpu_profile"),
+                    },
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    return 1 if fails else 0
 
 
 def cmd_recover(args: argparse.Namespace) -> int:
@@ -1284,12 +1687,23 @@ def build_parser() -> argparse.ArgumentParser:
     cpu = sub.add_parser("cpu", help="set the session CPU profile (auto, cool, max)")
     cpu.add_argument("mode", choices=CPU_PROFILES)
     cpu.add_argument("--allow-battery", action="store_true")
+    cpu.add_argument("--automatic", action="store_true", help=argparse.SUPPRESS)
     cpu.set_defaults(func=cmd_cpu)
 
     status = sub.add_parser("status", help="show the current state")
     status.add_argument("--json", action="store_true", help="JSON output")
     status.add_argument("--thermal", action="store_true", help="include live GPU/CPU data")
     status.set_defaults(func=cmd_status)
+
+    config = sub.add_parser("config", help="show or set persistent defaults")
+    config.add_argument("action", choices=("show", "set"))
+    config.add_argument("key", nargs="?")
+    config.add_argument("value", nargs="?")
+    config.set_defaults(func=cmd_config)
+
+    doctor = sub.add_parser("doctor", help="check helper, profiles, GameMode, and telemetry")
+    doctor.add_argument("--json", action="store_true", help="also print a JSON summary")
+    doctor.set_defaults(func=cmd_doctor)
 
     recover = sub.add_parser("recover", help="clear a stale active state")
     recover.set_defaults(func=cmd_recover)

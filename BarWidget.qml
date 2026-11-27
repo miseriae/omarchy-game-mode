@@ -17,6 +17,11 @@ BarWidget {
   moduleName: "io.github.miseriae.game-mode"
 
   readonly property string iconGlyph: String(setting("icon", "󰊗"))
+  readonly property real iconScale: {
+    var value = parseFloat(setting("iconScale", 1.33))
+    if (!isFinite(value)) value = 1.33
+    return Math.max(0.8, Math.min(2.0, value))
+  }
   readonly property string configuredLabel: String(setting("label", ""))
   readonly property bool showLabel: boolSetting("showLabel", false)
   readonly property int pollInterval: Math.max(10, Math.min(300, parseInt(setting("pollInterval", 60), 10) || 60))
@@ -62,14 +67,6 @@ BarWidget {
   readonly property bool eppWarning: active && !cpuMax && state.epp !== "" && state.epp !== (cpuCool ? "power" : "balance_performance")
 
   readonly property color activeColor: (cpuMax || governorWarning || eppWarning) ? Color.urgent : Color.accent
-  readonly property string barText: {
-    var suffix = cpuMax ? "MAX" : (cpuCool ? "COOL" : (showLabel && configuredLabel !== "" ? configuredLabel : ""))
-    if (iconGlyph !== "" && suffix !== "")
-      return iconGlyph + " " + suffix
-    if (iconGlyph !== "")
-      return iconGlyph
-    return suffix !== "" ? suffix : "GAME"
-  }
 
   readonly property string tooltipText: {
     var parts = []
@@ -250,8 +247,8 @@ BarWidget {
     if ("hostWidget" in target) target.hostWidget = root
   }
 
-  implicitWidth: button.implicitWidth
-  implicitHeight: button.implicitHeight
+  implicitWidth: contentRow.implicitWidth
+  implicitHeight: contentRow.implicitHeight
 
   Behavior on implicitWidth {
     NumberAnimation {
@@ -331,24 +328,80 @@ BarWidget {
     function togglePanel() { root.togglePanel() }
   }
 
-  WidgetButton {
-    id: button
+  Item {
+    id: contentRow
     anchors.fill: parent
-    bar: root.bar
-    text: root.barText
-    tooltipText: root.tooltipText
-    active: root.active
-    activeColor: root.activeColor
-    horizontalMargin: 8.75
-    verticalPadding: 8.75
+    readonly property real spacing: root.showLabel && root.configuredLabel !== "" ? Style.space(4) : 0
+    implicitWidth: iconSlot.width + (barLabel.visible ? spacing + barLabel.implicitWidth : 0)
+    implicitHeight: iconSlot.height
 
-    onPressed: function(pressedButton) {
-      if (pressedButton === Qt.LeftButton)
-        root.toggle()
-      else if (pressedButton === Qt.MiddleButton)
-        root.refresh()
-      else if (pressedButton === Qt.RightButton)
-        root.open()
+    Item {
+      id: iconSlot
+      width: Style.bar.iconSlot
+      height: Style.bar.iconSlot
+
+      WidgetButton {
+        id: button
+        anchors.fill: parent
+        z: 1
+        bar: root.bar
+        text: ""
+        keepSpace: true
+        fixedWidth: Style.bar.iconSlot
+        fixedHeight: Style.bar.iconSlot
+        tooltipText: root.tooltipText
+        active: root.active
+        activeColor: root.activeColor
+        horizontalMargin: 0
+        verticalPadding: 0
+
+        onPressed: function(pressedButton) {
+          if (pressedButton === Qt.LeftButton)
+            root.toggle()
+          else if (pressedButton === Qt.MiddleButton)
+            root.refresh()
+          else if (pressedButton === Qt.RightButton)
+            root.open()
+        }
+      }
+
+      OpticalGlyph {
+        anchors.centerIn: parent
+        z: 0
+        width: Style.bar.iconCanvas
+        height: Style.bar.iconCanvas
+        visible: root.iconGlyph !== ""
+        text: root.iconGlyph
+        fontFamily: button.fontFamily
+        fontSize: Style.bar.iconCanvas
+        paintedSize: Math.max(Style.bar.iconSize, Math.round(Style.bar.iconSize * root.iconScale))
+        color: root.active ? root.activeColor : button.foreground
+        scale: button.pressScale
+      }
+
+      Text {
+        anchors.centerIn: parent
+        visible: root.iconGlyph === "" && !barLabel.visible
+        text: "GAME"
+        color: root.active ? root.activeColor : button.foreground
+        font.family: button.fontFamily
+        font.pixelSize: Style.font.bodySmall
+        font.letterSpacing: 1
+        scale: button.pressScale
+      }
+    }
+
+    Text {
+      id: barLabel
+      x: iconSlot.width + contentRow.spacing
+      anchors.verticalCenter: parent.verticalCenter
+      visible: root.showLabel && root.configuredLabel !== ""
+      text: root.configuredLabel
+      color: root.active ? root.activeColor : button.foreground
+      font.family: button.fontFamily
+      font.pixelSize: Style.font.body
+      renderType: Text.NativeRendering
+      scale: button.pressScale
     }
   }
 }

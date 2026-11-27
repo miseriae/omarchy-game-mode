@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: MIT
 [general]
-# amd-pstate-epp: the load-scaling governor is the correct pairing with
-# the safe EPP (balance_performance). It keeps active game threads boosting
-# while idle cores stop wasting the shared CPU/GPU thermal budget.
-desiredgov=powersave
-defaultgov=powersave
-# On this Omarchy/PPD setup GameMode's own cpugovctl is not authorized, so
-# these attempts fail with "Not authorized". The gaming-mode service applies
-# the same governor through its narrow systemd/polkit helper instead.
+# The gaming-mode service applies the governor/EPP through its narrow helper.
+# GameMode's cpugovctl is not authorized here, so no desiredgov/defaultgov is set.
 
 [custom]
 start=@GAMING_MODE_BIN@ on --reason gamemode

@@ -42,6 +42,14 @@ Panel {
         ? current.cool_supported === true
         : (current.cpu_profile === "cool" && current.helper === "installed"))
     : false
+  readonly property int autoCoolDelay: current && current.auto_cool_delay_s !== undefined && current.auto_cool_delay_s !== null
+    ? Number(current.auto_cool_delay_s) : 0
+  readonly property bool autoCoolActive: current ? current.auto_cool_active === true : false
+  readonly property string defaultCpuProfile: current && current.default_cpu_profile
+    ? String(current.default_cpu_profile) : "safe"
+  readonly property string autoCoolValue: autoCoolDelay > 0
+    ? (String(autoCoolDelay) + "s" + (autoCoolActive ? " · pending" : ""))
+    : "off"
   readonly property bool helperInstalled: current ? current.helper !== "absent" : false
   readonly property string helperMode: current && current.helper ? String(current.helper) : "absent"
   readonly property bool onBattery: hostWidget ? hostWidget.onBattery === true : false
@@ -50,6 +58,7 @@ Panel {
   readonly property bool busy: hostWidget ? hostWidget.busy : false
   readonly property string lastError: hostWidget ? hostWidget.lastError : ""
   readonly property string gamingModeBin: hostWidget ? hostWidget.gamingModeBin : ((Quickshell.env("HOME") || "") + "/.local/bin/gaming-mode")
+  readonly property string iconGlyph: hostWidget && hostWidget.iconGlyph ? String(hostWidget.iconGlyph) : "󰊗"
 
   readonly property var gpu: current && current.gpu ? current.gpu : null
   readonly property var cpu: current && current.cpu ? current.cpu : null
@@ -195,6 +204,14 @@ Panel {
     if (hostWidget) hostWidget.cpuCoolProfile()
   }
 
+  function setAutoCool(delay) {
+    if (hostWidget) hostWidget.runAction(["config", "set", "auto_cool_delay_s", String(delay)])
+  }
+
+  function setDefaultProfile(profile) {
+    if (hostWidget) hostWidget.runAction(["config", "set", "default_cpu_profile", profile])
+  }
+
   function cpuAutoNow() {
     if (hostWidget) hostWidget.cpuAuto()
   }
@@ -294,13 +311,25 @@ Panel {
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(2)
 
-            Text {
-              textFormat: Text.PlainText
-              text: "GAME MODE"
-              color: root.fg
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.title
-              font.letterSpacing: 1
+            Row {
+              spacing: Style.space(6)
+
+              Text {
+                textFormat: Text.PlainText
+                text: root.iconGlyph
+                color: root.active ? root.accent : root.muted
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.title
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                text: "GAME MODE"
+                color: root.fg
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.title
+                font.letterSpacing: 1
+              }
             }
 
             Text {
@@ -330,6 +359,8 @@ Panel {
         InfoPair { label: "Governor"; value: root.governorValue }
         InfoPair { label: "Reasons"; value: root.reasonsValue }
         InfoPair { label: "CPU profile"; value: root.cpuProfileValue }
+        InfoPair { label: "Default CPU"; value: root.defaultCpuProfile }
+        InfoPair { label: "Auto COOL"; value: root.autoCoolValue }
         InfoPair { label: "Battery"; value: root.batteryValue }
 
         Text {
@@ -613,10 +644,10 @@ Panel {
             width: parent.width
             wrapMode: Text.Wrap
             visible: root.helperInstalled && root.cpuCool
-            text: "COOL CPU active: EPP power + "
+            text: "COOL CPU · EPP power + "
               + (root.current && root.current.cpu_max_freq_mhz !== undefined && root.current.cpu_max_freq_mhz !== null
                   ? fmt(root.current.cpu_max_freq_mhz, " MHz") : "80% of max")
-              + " max frequency. It frees thermal headroom for the GPU and is restored when game mode ends."
+              + " max frequency"
             color: root.accent
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
@@ -655,6 +686,43 @@ Panel {
             fontSize: Style.font.bodySmall
             bordered: true
             onClicked: root.cpuCoolNow()
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            wrapMode: Text.Wrap
+            visible: root.helperInstalled
+            text: "Defaults for new sessions: CPU " + root.defaultCpuProfile
+              + " · auto COOL " + root.autoCoolValue
+              + ". Auto COOL starts safe for shader compilation, then applies COOL after the delay."
+            color: root.muted
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Button {
+            width: parent.width
+            visible: root.helperInstalled
+            enabled: !root.busy
+            text: root.defaultCpuProfile === "safe" ? "Use COOL by default" : "Use safe by default"
+            foreground: root.fg
+            fontFamily: root.fontFamily
+            fontSize: Style.font.bodySmall
+            bordered: true
+            onClicked: root.setDefaultProfile(root.defaultCpuProfile === "safe" ? "cool" : "safe")
+          }
+
+          Button {
+            width: parent.width
+            visible: root.helperInstalled
+            enabled: !root.busy
+            text: root.autoCoolDelay > 0 ? "Disable auto COOL" : "Enable auto COOL (45s)"
+            foreground: root.fg
+            fontFamily: root.fontFamily
+            fontSize: Style.font.bodySmall
+            bordered: true
+            onClicked: root.setAutoCool(root.autoCoolDelay > 0 ? 0 : 45)
           }
 
           Text {
