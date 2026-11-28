@@ -344,6 +344,7 @@ BarWidget {
         id: button
         anchors.fill: parent
         z: 1
+        opacity: 1
         bar: root.bar
         text: ""
         keepSpace: true

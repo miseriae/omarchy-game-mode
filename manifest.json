@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.miseriae.game-mode",
   "name": "Game Mode",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "author": "miseriae",
   "license": "MIT",
   "description": "A reversible game-mode toggle for the Omarchy bar: PPD performance with the efficient amd-pstate governor, a live thermal/status panel, and an optional advanced CPU override.",
@@ -29,7 +29,7 @@
     "allowMultiple": false,
     "defaultSection": "right",
     "defaults": {
-      "icon": "󰊗",
+      "icon": "\udb80\ude97",
       "label": "",
       "showLabel": false,
       "pollInterval": 60,
@@ -41,8 +41,8 @@
         "key": "icon",
         "type": "string",
         "label": "Icon glyph",
-        "defaultValue": "󰊗",
-        "description": "Nerd Font glyph shown in the bar. Try 󰊗 (gamepad), 󰻠 (chip), or 󰾆 (speedometer)."
+        "defaultValue": "\udb80\ude97",
+        "description": "Nerd Font glyph shown in the bar. Try \udb80\ude97 (gamepad), \udb83\udee0 (chip), or \udb83\udf86 (speedometer)."
       },
       {
         "key": "label",
