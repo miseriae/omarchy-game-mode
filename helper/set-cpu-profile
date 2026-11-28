@@ -17,6 +17,15 @@ case "$profile" in
     epp=power
     max_pct=80
     ;;
+  cool[0-9][0-9])
+    max_pct=${profile#cool}
+    if (( max_pct < 50 || max_pct > 95 )); then
+      echo "invalid COOL percentage: $max_pct (expected 50..95)" >&2
+      exit 2
+    fi
+    governor=powersave
+    epp=power
+    ;;
   max)
     governor=performance
     epp=performance
@@ -53,9 +62,19 @@ if [[ -n $epp ]]; then
   if (( ${#epp_files[@]} == 0 )); then
     echo "warning: no EPP files on this CPU; governor was set, EPP left unchanged" >&2
   else
+    unsupported=0
     for file in "${epp_files[@]}"; do
+      dir=${file%/energy_performance_preference}
+      available=$(cat "$dir/energy_performance_available_preferences" 2>/dev/null || true)
+      if [[ -n $available && " $available " != *" $epp "* ]]; then
+        unsupported=1
+        continue
+      fi
       printf '%s\n' "$epp" > "$file"
     done
+    if (( unsupported )); then
+      echo "warning: EPP '$epp' is not supported on every policy; unsupported policies left unchanged" >&2
+    fi
   fi
 fi
 

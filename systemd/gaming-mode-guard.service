@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Adaptive COOL guard for Game Mode
+After=graphical-session.target
+
+[Service]
+Type=simple
+Nice=5
+ExecStart=%h/.local/bin/gaming-mode guard
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

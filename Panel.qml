@@ -37,11 +37,29 @@ Panel {
   readonly property bool cpuMax: current ? current.cpu_profile === "max" : false
   readonly property bool cpuCool: current ? current.cpu_profile === "cool" : false
   readonly property bool coolOk: current ? current.cool_ok !== false : true
-  readonly property bool coolSupported: current
-    ? (current.cool_supported !== undefined
-        ? current.cool_supported === true
-        : (current.cpu_profile === "cool" && current.helper === "installed"))
-    : false
+  readonly property var capabilities: current && current.capabilities ? current.capabilities : ({})
+  readonly property bool capabilitiesLoaded: !!(current && current.capabilities)
+  readonly property var cpuCaps: capabilities && capabilities.cpu ? capabilities.cpu : ({})
+  readonly property var cpuProfiles: {
+    if (current && Array.isArray(current.cpu_profiles))
+      return current.cpu_profiles
+    if (cpuCaps && Array.isArray(cpuCaps.profiles))
+      return cpuCaps.profiles
+    if (current && current.helper !== "absent") {
+      var fallback = ["safe", "max"]
+      if (current && current.cool_supported !== false)
+        fallback.splice(1, 0, "cool")
+      return fallback
+    }
+    return []
+  }
+  readonly property bool canSafe: cpuProfiles.indexOf("safe") >= 0
+  readonly property bool canCool: cpuProfiles.indexOf("cool") >= 0
+  readonly property bool canMax: cpuProfiles.indexOf("max") >= 0
+  readonly property bool coolSupported: canCool
+  readonly property bool coolPctSupported: cpuCaps ? cpuCaps.cool_pct_supported === true : false
+  readonly property int coolMaxPct: current && current.cool_max_pct
+    ? Number(current.cool_max_pct) : 80
   readonly property int autoCoolDelay: current && current.auto_cool_delay_s !== undefined && current.auto_cool_delay_s !== null
     ? Number(current.auto_cool_delay_s) : 0
   readonly property bool autoCoolActive: current ? current.auto_cool_active === true : false
@@ -49,6 +67,11 @@ Panel {
     ? String(current.default_cpu_profile) : "safe"
   readonly property string autoCoolValue: autoCoolDelay > 0
     ? (String(autoCoolDelay) + "s" + (autoCoolActive ? " · pending" : ""))
+    : "off"
+  readonly property bool adaptiveCool: current ? current.adaptive_cool === true : false
+  readonly property bool guardActive: current ? current.guard_active === true : false
+  readonly property string adaptiveValue: adaptiveCool
+    ? (guardActive ? "on · guard running" : "on")
     : "off"
   readonly property bool helperInstalled: current ? current.helper !== "absent" : false
   readonly property string helperMode: current && current.helper ? String(current.helper) : "absent"
@@ -100,7 +123,7 @@ Panel {
     : "No active fullscreen window"
   readonly property string windowClass: windowInfo && windowInfo.class ? windowInfo.class : ""
 
-  readonly property string gpuName: gpu && gpu.name ? gpu.name : "No NVIDIA data"
+  readonly property string gpuName: gpu && gpu.name ? gpu.name : "No GPU telemetry"
   readonly property string gpuLoad: gpu
     ? (fmt(gpu.util_percent, "%") + "  ·  " + fmt(gpu.temp_c, "°C") + "  ·  "
        + fmt(gpu.power_w, "W") + "  ·  " + fmt(gpu.clock_mhz, "MHz"))
@@ -112,10 +135,13 @@ Panel {
             ? "raw " + gpu.throttle_hex
             : "none"))
     : "?"
-  readonly property string cpuValue: cpu
-    ? ("Tctl " + fmt(cpu.tctl_c, "°C") + "  ·  CCD "
-       + fmt(cpu.tccd1_c, "°C") + "/" + fmt(cpu.tccd2_c, "°C"))
-    : "?"
+  readonly property string cpuValue: {
+    if (!cpu) return "?"
+    if (cpu.tctl_c !== undefined && cpu.tctl_c !== null)
+      return "Tctl " + fmt(cpu.tctl_c, "°C") + "  ·  CCD "
+        + fmt(cpu.tccd1_c, "°C") + "/" + fmt(cpu.tccd2_c, "°C")
+    return "package " + fmt(cpu.package_c, "°C")
+  }
   readonly property string fansValue: fans
     ? ("CPU " + fmt(fans.cpu_rpm, " RPM") + "  ·  GPU " + fmt(fans.gpu_rpm, " RPM"))
     : "?"
@@ -210,6 +236,14 @@ Panel {
 
   function setDefaultProfile(profile) {
     if (hostWidget) hostWidget.runAction(["config", "set", "default_cpu_profile", profile])
+  }
+
+  function setAdaptive(enabled) {
+    if (hostWidget) hostWidget.runAction(["config", "set", "adaptive_cool", enabled ? "true" : "false"])
+  }
+
+  function setCoolPct(pct) {
+    if (hostWidget) hostWidget.runAction(["config", "set", "cool_max_pct", String(pct)])
   }
 
   function cpuAutoNow() {
@@ -360,7 +394,9 @@ Panel {
         InfoPair { label: "Reasons"; value: root.reasonsValue }
         InfoPair { label: "CPU profile"; value: root.cpuProfileValue }
         InfoPair { label: "Default CPU"; value: root.defaultCpuProfile }
+        InfoPair { label: "COOL cap"; value: root.coolMaxPct + "%"; visible: root.canCool }
         InfoPair { label: "Auto COOL"; value: root.autoCoolValue }
+        InfoPair { label: "Adaptive COOL"; value: root.adaptiveValue }
         InfoPair { label: "Battery"; value: root.batteryValue }
 
         Text {
@@ -644,10 +680,10 @@ Panel {
             width: parent.width
             wrapMode: Text.Wrap
             visible: root.helperInstalled && root.cpuCool
-            text: "COOL CPU · EPP power + "
+            text: "COOL CPU · EPP " + (root.current && root.current.epp_managed === false ? "n/a" : "power")
+              + " + " + root.coolMaxPct + "% max frequency"
               + (root.current && root.current.cpu_max_freq_mhz !== undefined && root.current.cpu_max_freq_mhz !== null
-                  ? fmt(root.current.cpu_max_freq_mhz, " MHz") : "80% of max")
-              + " max frequency"
+                  ? " (" + fmt(root.current.cpu_max_freq_mhz, " MHz") + ")" : "")
             color: root.accent
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
@@ -670,7 +706,7 @@ Panel {
             width: parent.width
             wrapMode: Text.Wrap
             visible: root.helperInstalled && root.coolSupported && !root.cpuCool && !root.cpuMax && !root.cpuConfirm
-            text: "Optional: cap the CPU at 80% of its max frequency and use EPP power. Useful when the GPU is thermal-throttling; trades CPU boost for cooling headroom."
+            text: "Optional: cap the CPU at " + root.coolMaxPct + "% of its max frequency and use EPP power. Useful when the GPU is thermal-throttling; trades CPU boost for cooling headroom."
             color: root.muted
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
@@ -688,6 +724,38 @@ Panel {
             onClicked: root.cpuCoolNow()
           }
 
+          Row {
+            width: parent.width
+            spacing: Style.space(8)
+            visible: root.helperInstalled && root.coolSupported && root.coolPctSupported
+
+            Repeater {
+              model: [75, 80, 85]
+
+              Button {
+                width: (parent.width - parent.spacing * 2) / 3
+                enabled: !root.busy && root.coolMaxPct !== modelData
+                text: modelData + "%"
+                foreground: root.coolMaxPct === modelData ? root.accent : root.fg
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                bordered: true
+                onClicked: root.setCoolPct(modelData)
+              }
+            }
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            wrapMode: Text.Wrap
+            visible: root.helperInstalled && root.coolSupported && root.capabilitiesLoaded && !root.coolPctSupported
+            text: "Reinstall the helper to choose a COOL cap other than 80%."
+            color: root.muted
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
           Text {
             textFormat: Text.PlainText
             width: parent.width
@@ -695,7 +763,8 @@ Panel {
             visible: root.helperInstalled
             text: "Defaults for new sessions: CPU " + root.defaultCpuProfile
               + " · auto COOL " + root.autoCoolValue
-              + ". Auto COOL starts safe for shader compilation, then applies COOL after the delay."
+              + " · adaptive COOL " + root.adaptiveValue
+              + " · COOL cap " + root.coolMaxPct + "%."
             color: root.muted
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
@@ -703,7 +772,7 @@ Panel {
 
           Button {
             width: parent.width
-            visible: root.helperInstalled
+            visible: root.helperInstalled && root.canCool
             enabled: !root.busy
             text: root.defaultCpuProfile === "safe" ? "Use COOL by default" : "Use safe by default"
             foreground: root.fg
@@ -715,7 +784,7 @@ Panel {
 
           Button {
             width: parent.width
-            visible: root.helperInstalled
+            visible: root.helperInstalled && root.canCool
             enabled: !root.busy
             text: root.autoCoolDelay > 0 ? "Disable auto COOL" : "Enable auto COOL (45s)"
             foreground: root.fg
@@ -723,6 +792,29 @@ Panel {
             fontSize: Style.font.bodySmall
             bordered: true
             onClicked: root.setAutoCool(root.autoCoolDelay > 0 ? 0 : 45)
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            wrapMode: Text.Wrap
+            visible: root.helperInstalled && root.canCool
+            text: "Adaptive COOL caps the CPU only while CPU pressure is low and the GPU is busy; it restores safe in CPU-bound scenes."
+            color: root.muted
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Button {
+            width: parent.width
+            visible: root.helperInstalled && root.canCool
+            enabled: !root.busy
+            text: root.adaptiveCool ? "Disable adaptive COOL" : "Enable adaptive COOL"
+            foreground: root.fg
+            fontFamily: root.fontFamily
+            fontSize: Style.font.bodySmall
+            bordered: true
+            onClicked: root.setAdaptive(!root.adaptiveCool)
           }
 
           Text {
@@ -752,7 +844,7 @@ Panel {
             textFormat: Text.PlainText
             width: parent.width
             wrapMode: Text.Wrap
-            visible: root.helperInstalled && !root.cpuMax && !root.cpuConfirm
+            visible: root.helperInstalled && root.canMax && !root.cpuMax && !root.cpuConfirm
             text: "Optional: performance governor for CPU-bound games. Off by default; it can increase heat, noise, and power draw."
             color: root.muted
             font.family: root.fontFamily
@@ -761,7 +853,7 @@ Panel {
 
           Button {
             width: parent.width
-            visible: root.helperInstalled && !root.cpuMax && !root.cpuConfirm
+            visible: root.helperInstalled && root.canMax && !root.cpuMax && !root.cpuConfirm
             enabled: !root.busy
             text: "Enable MAX CPU…"
             foreground: root.fg
@@ -774,7 +866,7 @@ Panel {
           Column {
             width: parent.width
             spacing: Style.space(8)
-            visible: root.helperInstalled && !root.cpuMax && root.cpuConfirm
+            visible: root.helperInstalled && root.canMax && !root.cpuMax && root.cpuConfirm
 
             Text {
               textFormat: Text.PlainText

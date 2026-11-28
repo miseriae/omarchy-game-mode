@@ -15,10 +15,9 @@ polkit.addRule(function(action, subject) {
   var unit = action.lookup("unit");
   if (unit === "gaming-mode-governor@powersave.service" ||
       unit === "gaming-mode-governor@performance.service" ||
-      unit === "gaming-mode-cpu-profile@safe.service" ||
-      unit === "gaming-mode-cpu-profile@cool.service" ||
       unit === "gaming-mode-cpu-profile@max.service" ||
-      unit === "gaming-mode-cpu-profile@governor-powersave.service") {
+      unit === "gaming-mode-cpu-profile@governor-powersave.service" ||
+      /^gaming-mode-cpu-profile@(safe|cool|cool([5-8][0-9]|9[0-5]))\.service$/.test(unit)) {
     return polkit.Result.YES;
   }
 });

@@ -43,9 +43,6 @@ systemctl daemon-reload
 systemctl reset-failed \
   gaming-mode-governor@powersave.service \
   gaming-mode-governor@performance.service \
-  gaming-mode-cpu-profile@safe.service \
-  gaming-mode-cpu-profile@cool.service \
-  gaming-mode-cpu-profile@max.service \
-  gaming-mode-cpu-profile@governor-powersave.service 2>/dev/null || true
+  'gaming-mode-cpu-profile@*' 2>/dev/null || true
 
 echo "Removed the gaming-mode CPU helper."

@@ -6,13 +6,15 @@ On the desktop:
 
 ![Game Mode panel on the Omarchy bar](preview-screen.png)
 
-A reversible game-mode controller and Omarchy bar widget for hybrid laptops.
+A reversible game-mode controller and Omarchy bar widget for Linux laptops and
+desktops. It is tested on hybrid AMD/NVIDIA laptops, but detects CPU, GPU, ASUS,
+and GameMode capabilities instead of assuming that hardware is present.
 
 The default game-mode profile is:
 
 - PPD profile **performance** (platform profile, fans)
-- CPU governor **powersave** (the load-scaling governor)
-- EPP **balance_performance** from the safe CPU profile (PPD manages the baseline EPP when game mode ends)
+- CPU governor **powersave** (the load-scaling governor), when available
+- EPP **balance_performance** from the safe CPU profile, when EPP is exposed
 - CPU profile **auto** (no all-core frequency pinning)
 
 On `amd-pstate-epp`, `powersave` + EPP `balance_performance` removes the
@@ -20,15 +22,16 @@ all-core frequency pin but still lets the active threads boost. EPP remains the
 dominant knob; the panel shows the actual governor and EPP, and the Advanced
 override is available for CPU-bound games.
 
-For thermally limited laptops there is also an optional **COOL CPU** profile:
-governor `powersave`, EPP `power`, and an 80% cap on the hardware maximum
-frequency (about 4.25 GHz on the 7940HX). It is session-only and reversible.
+For thermally limited machines there is also an optional **COOL CPU** profile:
+governor `powersave`, EPP `power` when available, and a configurable cap
+(default 80%) on the hardware maximum frequency. It is session-only and
+reversible. The default cap is about 4.25 GHz on the 7940HX.
 
-> **CPU helper note:** on this Omarchy/PPD setup, PPD `performance` sets the CPU
+> **CPU helper note:** on some Omarchy/PPD setups, PPD `performance` sets the CPU
 > governor to `performance`, and Feral GameMode's `cpugovctl` is not authorized
-> to change it. The narrow CPU helper is therefore required for the safe and
-> cool profiles, not just for the Advanced override. The widget itself never
-> runs `sudo`; you install the helper explicitly in a terminal.
+> to change it. The narrow CPU helper is therefore required for the safe, COOL,
+> and MAX profiles. The widget itself never runs `sudo`; you install the helper
+> explicitly in a terminal.
 
 ## Features
 
@@ -36,15 +39,23 @@ frequency (about 4.25 GHz on the 7940HX). It is session-only and reversible.
   GPU/CPU temperatures, SoC power/edge temperature, iGPU busy/clock,
   throttling, active fullscreen game, and fan RPM.
 - Manual toggle plus automatic enter/exit through Feral GameMode's custom
-  hooks. Keybind for games launched without `gamemoderun`.
+  hooks. Keybind for games launched without `gamemoderun`. The manual toggle
+  and keybind work even when GameMode is not installed.
 - Battery confirmation: enabling game mode manually on battery requires
   confirmation.
-- Collapsed Advanced section with a session-only COOL CPU profile (EPP
-  `power` + 80% max frequency) and a performance-governor MAX CPU override.
+- Collapsed Advanced section with a session-only COOL CPU profile (configurable
+  max-frequency cap, default 80%) and a performance-governor MAX CPU override.
   Both are off by default and restored on exit; MAX CPU requires confirmation.
-- Persistent defaults: choose safe/cool for new GameMode sessions and optionally
-  apply COOL automatically after a shader-compilation delay. `gaming-mode
-  doctor` checks helper, PPD, profiles, GameMode, auto-COOL, and telemetry.
+- Adaptive COOL guard: an optional user service that applies COOL only while
+  CPU pressure is low and the GPU is busy, and restores the safe profile in
+  CPU-bound scenes. It also repairs governor/EPP drift after PPD changes.
+- Persistent defaults: choose safe/cool for new GameMode sessions, choose the
+  COOL cap, and optionally apply COOL after a shader-compilation delay.
+  `gaming-mode doctor` checks helper, PPD, profiles, GameMode, auto-COOL,
+  telemetry, and optional performance tooling.
+- Capability detection: AMD/Intel/other CPU, EPP availability, available
+  governors, NVIDIA/AMD/Intel GPU telemetry, ASUS tools, and GameMode. The
+  panel hides profiles that the machine or helper cannot apply.
 - Event-driven updates: the service writes state and pushes an Omarchy shell
   IPC refresh. The bar does not poll `nvidia-smi`; thermal data is read only
   when the panel opens.
@@ -53,12 +64,18 @@ frequency (about 4.25 GHz on the 7940HX). It is session-only and reversible.
 
 ## Telemetry
 
-The panel reads the amdgpu `PPT` hwmon sensor and labels it **SoC PPT**. On an
-APU the kernel documents that value as SoC power **including the CPU**, not
-iGPU-only power. The iGPU row therefore shows only busy percentage and sclk;
-the SoC row shows the package power and the amdgpu edge temperature. The
-instantaneous value can occasionally glitch low, so the service takes a short
-median. Treat it as a trend rather than a precise power measurement.
+The panel prefers `nvidia-smi` when an NVIDIA GPU is present. Without it, the
+service reads AMD `amdgpu` or Intel `i915`/`xe` hwmon and DRM sysfs, and the
+panel says **No GPU telemetry** only when no supported source is available. It
+never assumes NVIDIA is the only GPU.
+
+The panel reads the amdgpu `PPT` hwmon sensor and labels it **SoC PPT** only
+when the card is integrated. On an APU the kernel documents that value as SoC
+power **including the CPU**, not iGPU-only power. The iGPU row therefore shows
+only busy percentage and sclk; the SoC row shows the package power and the
+amdgpu edge temperature. The instantaneous value can occasionally glitch low,
+so the service takes a short median. Treat it as a trend rather than a precise
+power measurement.
 
 ## Requirements
 
@@ -66,15 +83,17 @@ median. Treat it as a trend rather than a precise power measurement.
 - Python 3 (the user-level service)
 - `power-profiles-daemon` (PPD)
 - A systemd user session and `polkit`
-- An `amd-pstate-epp` CPU for the safe/cool EPP profiles; on a CPU without EPP
-  the helper sets the governor and max-frequency cap, and the panel reports an
-  EPP warning
+- A CPU with a `powersave` governor for the safe/COOL profiles; EPP is used
+  when exposed. Intel `intel_pstate`, AMD `amd-pstate-epp`, and
+  `acpi-cpufreq` are detected. Profiles that the CPU or helper cannot apply are
+  hidden.
 - Feral GameMode (`gamemode`) — optional, for automatic enter/exit; the widget
   and keybind work without it
 - `nvidia-smi` — optional, for NVIDIA GPU telemetry
+- AMD `amdgpu` or Intel `i915`/`xe` hwmon — optional, for non-NVIDIA telemetry
 - `lm_sensors` — optional, for CPU/fan telemetry
-- The narrow root CPU helper — required for the safe/cool profiles and the
-  Advanced override; installed explicitly by the user
+- The narrow root CPU helper — required for the safe/COOL/MAX profiles;
+  installed explicitly by the user
 
 The service uses `busctl`/`powerprofilesctl`, `hyprctl`, `systemctl`, and
 `notify-send`, all standard on Omarchy.
@@ -87,9 +106,10 @@ BarWidget.qml                     bar icon + panel host
 Panel.qml                         status panel
 bin/gaming-mode                   user-level CLI/service
 install-user.sh                   links the CLI, writes config, installs the
-                                  login recovery user unit (no root)
+                                  login recovery and adaptive-guard user units
 gamemode.ini.in                   portable GameMode config template
 systemd/gaming-mode-recover.service
+systemd/gaming-mode-guard.service
 helper/
   set-governor                    root-owned governor helper (legacy)
   set-cpu-profile                 root-owned governor/EPP/max-frequency helper
@@ -98,6 +118,9 @@ helper/
   49-gaming-mode-governor.rules
   install.sh
   uninstall.sh
+scripts/check.sh                  local/CI validation
+tests/test_logic.py               pure-logic tests
+CHANGELOG.md
 ```
 
 ## Install
@@ -128,6 +151,8 @@ The script:
 - writes `~/.config/gamemode.ini` with your absolute CLI path, backing up an
   existing file first
 - installs and enables the `gaming-mode-recover` user unit
+- installs the `gaming-mode-guard` user unit (started only while game mode is
+  active and adaptive COOL is enabled)
 - prints the keybind, bar, helper, and `cpu auto` commands
 
 It does not use `sudo`/`pkexec` and does not edit `bindings.lua` or
@@ -148,7 +173,7 @@ o.bind("SUPER + SHIFT + F12", "Toggle game mode", os.getenv("HOME") .. "/.local/
 
 ### 4. Install the CPU helper
 
-The safe and cool profiles require the narrow root helper. Run this in a
+The safe, COOL, and MAX profiles require the narrow root helper. Run this in a
 terminal and enter your password once:
 
 ```sh
@@ -182,22 +207,22 @@ open the Game Mode panel and click **Reapply safe CPU profile**.
 
 The helper applies the CPU profile:
 
-- **safe:** governor `powersave`, EPP `balance_performance`
-- **cool:** governor `powersave`, EPP `power`, max frequency 80% of the
-  hardware maximum
-- **max:** governor `performance`, EPP `performance` (Advanced override)
+- **safe:** governor `powersave`, EPP `balance_performance` when available
+- **cool:** governor `powersave`, EPP `power` when available, max frequency
+  `cool_max_pct` (default 80%) of the hardware maximum
+- **max:** governor `performance`, EPP `performance` when available
 - **governor-powersave:** governor only; the PPD baseline decides EPP on exit;
   resets the max-frequency cap
 
 `cpu auto` applies **safe**; `cpu cool` applies **cool**; `cpu max` applies
 **max**. A helper installed before 0.3.0 cannot set EPP; one installed before
-0.4.0 cannot apply the COOL CPU cap. Re-run `gaming-mode install-helper` in
-either case.
+0.4.0 cannot apply the COOL CPU cap; one installed before 0.6.0 only supports a
+fixed 80% cap. Re-run `gaming-mode install-helper` in any of those cases.
 
 The panel shows the actual governor and EPP and warns if either is not the
-expected value for the active profile. It shows `COOL CPU` for the 80% cap and
-`MAX CPU` for the performance override. MAX CPU requires a second confirmation;
-on battery it also requires confirmation.
+expected value for the active profile. It shows `COOL CPU` with the active cap
+and `MAX CPU` for the performance override. MAX CPU requires a second
+confirmation; on battery it also requires confirmation.
 
 #### COOL CPU profile
 
@@ -206,26 +231,30 @@ share a heatsink. It trades some CPU boost for cooling headroom:
 
 ```sh
 gaming-mode cpu cool
+gaming-mode config set cool_max_pct 85   # 50–95; default 80
 ```
 
 It is session-only. `gaming-mode cpu auto` restores the safe profile and the
 hardware maximum frequency; turning game mode off or uninstalling the helper
-also resets the cap.
+also resets the cap. The panel offers 75%, 80%, and 85% shortcuts when the
+installed helper supports custom caps.
 
-On a G713PV (Ryzen 9 7940HX + RTX 4060), a 4.2 GHz test cap (the profile uses
-80%, about 4.25 GHz) dropped CPU Tctl from ~96 °C to ~82 °C and let the GPU hold
-2460 MHz / 89–98 W without `SW thermal` throttling. The game was GPU-bound, so
-the cap did not reduce FPS. Results will vary with the game and chassis.
+On a G713PV (Ryzen 9 7940HX + RTX 4060), a 4.2 GHz test cap (the default profile
+is 80%, about 4.25 GHz) dropped CPU Tctl from ~96 °C to ~82 °C and let the GPU
+hold 2460 MHz / 89–98 W. The game was GPU-bound, so the cap did not reduce FPS.
+Results will vary with the game and chassis.
 
 #### Persistent defaults and automatic COOL
 
-The default profile and an optional delayed COOL are stored in
+The default profile and an optional delayed or adaptive COOL are stored in
 `~/.config/gaming-mode/config.json`:
 
 ```sh
 gaming-mode config show
 gaming-mode config set default_cpu_profile safe   # or cool
 gaming-mode config set auto_cool_delay_s 45       # 0 disables
+gaming-mode config set cool_max_pct 80            # 50–95
+gaming-mode config set adaptive_cool true         # opt-in guard
 ```
 
 `auto_cool_delay_s` starts the session on the safe profile and applies COOL after
@@ -234,19 +263,22 @@ meantime. It is intended to let shader compilation/loading use full CPU boost an
 then move to the cooler profile for gameplay. Turning game mode off, or running
 `gaming-mode cpu auto`, cancels a pending timer.
 
-The plugin default is `safe` with auto-COOL disabled. A helper from before 0.4.0
-cannot apply COOL; the timer is not scheduled in that case.
+The plugin default is `safe` with auto-COOL and adaptive COOL disabled. A helper
+from before 0.4.0 cannot apply COOL; the timer is not scheduled in that case.
 
 #### Doctor
 
 ```sh
 gaming-mode doctor
+gaming-mode doctor --json
 ```
 
-Checks the helper and its COOL capability, PPD, governor/EPP/max-frequency,
-GameMode daemon, stale state, auto-COOL timer, `gamemode.ini` hooks, the
-`gamemodeauto` preload, and GPU/CPU telemetry. Warnings do not block the exit;
-missing/broken helper pieces return exit status 1.
+Checks the helper and its COOL/custom-cap capability, CPU vendor/driver/profiles,
+EPP availability, PPD, governor/EPP/max-frequency, GameMode daemon (optional),
+stale state, auto-COOL/guard state, `gamemode.ini` hooks, the `gamemodeauto`
+preload, GPU/CPU telemetry, shader caches, PPD actions, and Hyprland VRR. It
+returns status 1 only for a broken configured profile, not for optional tools
+that are absent.
 
 ### 5. Confirm the bar widget
 
@@ -265,14 +297,21 @@ gaming-mode off --reason manual
 gaming-mode toggle --reason manual
 gaming-mode status
 gaming-mode status --json --thermal
-gaming-mode cpu cool                  # EPP power + 80% max frequency
+gaming-mode cpu cool                  # EPP power (when available) + COOL cap
 gaming-mode cpu max --allow-battery   # Advanced helper required
 gaming-mode cpu auto
 gaming-mode config show
 gaming-mode config set auto_cool_delay_s 45
+gaming-mode config set adaptive_cool true
+gaming-mode config set cool_max_pct 85
 gaming-mode doctor
 gaming-mode recover
+./scripts/check.sh        # local validation (qmllint/plugin validate when available)
 ```
+
+`gaming-mode doctor` prints the detected CPU driver/profiles, GPU telemetry
+sources, PPD actions, optional tools, shader caches, and Hyprland VRR state. It
+returns status 1 only for a broken configured state, not for optional tools.
 
 Exit codes: `3` = battery confirmation required, `4` = profile/governor action
 failed, `5` = CPU helper not installed.
@@ -288,6 +327,50 @@ end=/absolute/path/to/gaming-mode off --reason gamemode
 
 The service keeps a reason set, so manual, keybind, and automatic GameMode
 activation coexist. The last reason restores the PPD baseline.
+
+## Capabilities and fallbacks
+
+The CLI and panel detect what the machine can actually do:
+
+- **CPU:** vendor (`amd`, `intel`, `other`), cpufreq driver, available
+  governors, and whether EPP is exposed. The safe/COOL/MAX choices come from
+  the available governors plus the installed helper. Missing EPP is not an
+  error; the helper still applies the governor and frequency cap.
+- **GPU:** NVIDIA via `nvidia-smi`; AMD via `amdgpu` DRM and hwmon; Intel via
+  `i915`/`xe` hwmon and GT frequency. A system with only an AMD or Intel GPU
+  shows its telemetry instead of “No NVIDIA data”.
+- **ASUS:** `asusctl`, `supergfxctl`, MUX, and fan curves are reported as
+  optional tools. The plugin does not require them and does not change MUX or
+  fan curves by default.
+- **GameMode:** optional. Without `gamemoded`, the bar, keybind, and
+  `gaming-mode on/off` still work; only automatic enter/exit is lost.
+- **PPD:** optional actions such as AMD panel power savings are reported by
+  `doctor`, not enabled automatically.
+- **COOL cap:** `cool_max_pct` accepts 50–95. The panel offers 75%, 80%, and
+  85% shortcuts. A helper older than 0.6.0 only understands 80%; the CLI falls
+  back to 80% and tells you to reinstall the helper.
+
+## Adaptive COOL guard
+
+The guard is an optional user service started only while game mode is active.
+It waits for `auto_cool_delay_s` before its first sample, then samples
+`/proc/pressure/cpu` and GPU utilization every 10 seconds. After three
+low-pressure/high-GPU samples it applies COOL; after three high-pressure or
+low-GPU samples it restores safe. It also re-applies the current profile if PPD
+changes the governor or EPP underneath it. On NVIDIA it reads utilization
+through NVML rather than spawning `nvidia-smi` every interval; AMD/Intel use
+direct sysfs reads.
+
+```sh
+gaming-mode config set adaptive_cool true
+gaming-mode config set cpu_pressure_max 10   # 5–50
+gaming-mode config set gpu_busy_min 50       # 30–90
+```
+
+The guard respects explicit choices: manually selecting COOL or MAX stops it
+for the session. The guard is a heuristic, not an FPS measurement. If a game is
+GPU-bound but still sensitive to CPU boost, validate with MangoHud 1% lows
+before leaving it enabled.
 
 ## Widget settings
 
@@ -309,10 +392,77 @@ GameMode already activated automatically. Middle click refreshes. Right click
 opens the panel.
 
 The panel shows the actual governor and EPP for the active profile. The
-Advanced section offers COOL CPU (EPP `power` + 80% max frequency) and MAX CPU
-(performance governor/EPP, confirmation required). Both are session-only. The
-bar stays icon-only; the active profile uses the accent/urgent color and the
-tooltip/panel carries the `COOL CPU` / `MAX CPU` text.
+Advanced section offers COOL CPU (configurable max-frequency cap, default 80%)
+and MAX CPU (performance governor/EPP, confirmation required). Both are
+session-only. The bar stays icon-only; the active profile uses the accent/urgent
+color and the tooltip/panel carries the `COOL CPU` / `MAX CPU` text.
+
+## Optional performance experiments
+
+These are not required, not enabled by the plugin, and easy to reverse. Measure
+with MangoHud 1% lows, not only average FPS.
+
+### PPD AMD panel power savings
+
+PPD 0.30 on Omarchy exposes `amdgpu_panel_power`:
+
+```sh
+powerprofilesctl list-actions
+powerprofilesctl configure-action amdgpu_panel_power --enable
+# revert:
+powerprofilesctl configure-action amdgpu_panel_power --disable
+```
+
+It reduces panel power at a small color-accuracy cost and should not change
+FPS. The action is system-wide, not session-scoped; `doctor` reports whether it
+is available and enabled.
+
+### sched_ext / `scx_lavd`
+
+Kernels with `CONFIG_SCHED_CLASS_EXT=y` can use sched_ext schedulers. Arch has
+`scx-scheds` and `scx-tools` in `extra`:
+
+```sh
+sudo pacman -S --needed scx-scheds scx-tools
+scxctl switch -s lavd
+# back to the configured/default scheduler:
+scxctl restore
+# or stop the current scheduler immediately:
+scxctl stop
+```
+
+`scx_lavd` targets gaming latency and 1% lows; average FPS is usually neutral
+and some workloads regress. The plugin does not install or switch schedulers.
+Close the game before switching, then compare with `DXVK_HUD=compiler` or
+MangoHud.
+
+### Shader caches
+
+Keep DXVK/VKD3D and NVIDIA shader caches persistent. They prevent first-use
+pipeline-compilation stutter. Do not add launch options that clear them, and do
+not delete `~/.steam/steam/steamapps/shadercache`, `~/.cache/nvidia/GLCache`, or
+per-game `vkd3d-proton.cache` files while tuning. `doctor` reports the cache
+directories it finds.
+
+For WoW/Battle.net, the prefix may keep `vkd3d-proton.cache` in the game
+directory; that is normal. Use `DXVK_HUD=compiler` only as a diagnostic, not as
+a permanent setting.
+
+### Hyprland VRR / explicit sync
+
+Multi-monitor NVIDIA VRR can stutter even when the game is otherwise smooth.
+Test one change at a time:
+
+- per-monitor `vrr = false` in `monitors.lua` (keep other monitors unchanged)
+- global `misc:vrr = 0` versus per-monitor VRR
+- fullscreen versus borderless
+- single monitor (unplug HDMI) to isolate the copy/scanout path
+- explicit sync only if your Hyprland build exposes it; this build does not
+
+`doctor` warns when NVIDIA is present, multiple monitors are connected, and
+per-monitor VRR is active. The structural fix on a hybrid laptop is the MUX
+switching the internal panel to the dGPU; that requires `supergfxctl`, a reboot,
+and a recovery plan.
 
 ## Permissions and security
 
@@ -323,8 +473,9 @@ tooltip/panel carries the `COOL CPU` / `MAX CPU` text.
   `gaming-mode install-helper` command, which runs in a terminal.
 - `install-user.sh` writes only user-owned files: `~/.local/bin`,
   `~/.config/gamemode.ini` (with a backup), and
-  `~/.config/systemd/user/gaming-mode-recover.service`. It prints the keybind
-  and bar commands rather than editing those configs.
+  `~/.config/systemd/user/gaming-mode-recover.service` plus
+  `gaming-mode-guard.service`. It prints the keybind and bar commands rather
+  than editing those configs.
 - The root helper is separate and explicit. It is a root-owned script plus
   oneshot systemd units and a polkit rule; no sudoers entry, no long-running
   daemon, and no automatic installation. It cannot be edited by the user.
@@ -346,11 +497,23 @@ tooltip/panel carries the `COOL CPU` / `MAX CPU` text.
 ## Marketplace metadata
 
 - Plugin ID: `io.github.miseriae.game-mode`
-- Version: `0.5.2`
+- Version: `0.6.0`
 - Category: `System`
 - Tags: `bar`, `games`, `power-management`
 - Preview: `preview.png`
 - License: MIT
+
+## Tested on
+
+- ASUS ROG Strix G713PV: Ryzen 9 7940HX (`amd-pstate-epp`), RTX 4060 Laptop
+  8 GB, Radeon 610M iGPU, 2560×1440 240 Hz internal panel + HDMI
+- Arch/Omarchy Quattro, kernel 7.2.11, NVIDIA 615.78, Hyprland 0.56
+- PPD 0.30, Feral GameMode 1.8, MangoHud 0.8, `asusctl` installed,
+  `supergfxctl`/`scx_lavd` not installed
+
+Capability detection and the non-NVIDIA fallbacks are designed for other
+AMD/Intel/NVIDIA combinations, but those paths need wider testing. Please
+include `gaming-mode doctor` output in bug reports.
 
 ## Troubleshooting
 
@@ -373,7 +536,9 @@ CPU cap. After installing, use `gaming-mode cpu auto` or
 ### COOL CPU is missing or says the helper does not support it
 
 The installed helper predates 0.4.0. Re-run `gaming-mode install-helper`, then
-`gaming-mode cpu cool` or use the panel's **Enable COOL CPU** button.
+`gaming-mode cpu cool` or use the panel's **Enable COOL CPU** button. Custom
+`cool_max_pct` values need a 0.6.0 helper; older helpers apply 80% and the CLI
+reports the fallback.
 
 ### `gaming-mode cpu auto` says game mode must be active
 
@@ -394,7 +559,9 @@ rm -f ~/.local/bin/gaming-mode
 rm -f ~/.config/gamemode.ini
 
 systemctl --user disable --now gaming-mode-recover.service
+systemctl --user disable --now gaming-mode-guard.service
 rm -f ~/.config/systemd/user/gaming-mode-recover.service
+rm -f ~/.config/systemd/user/gaming-mode-guard.service
 systemctl --user daemon-reload
 ```
 

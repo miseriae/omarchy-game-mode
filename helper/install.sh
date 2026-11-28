@@ -39,14 +39,12 @@ systemctl daemon-reload
 systemctl reset-failed \
   gaming-mode-governor@powersave.service \
   gaming-mode-governor@performance.service \
-  gaming-mode-cpu-profile@safe.service \
-  gaming-mode-cpu-profile@cool.service \
-  gaming-mode-cpu-profile@max.service \
-  gaming-mode-cpu-profile@governor-powersave.service 2>/dev/null || true
+  'gaming-mode-cpu-profile@*' 2>/dev/null || true
 
 echo "Installed the narrow gaming-mode CPU helper for user: $user"
 echo "Safe profile: governor powersave + EPP balance_performance"
 echo "Cool profile: governor powersave + EPP power + 80% max frequency"
+echo "Cool percentage profiles: cool50..cool95 (e.g. cool85)"
 echo "Max profile:  governor performance + EPP performance"
 echo "Apply to the current game-mode session with:"
 echo "  gaming-mode cpu auto"

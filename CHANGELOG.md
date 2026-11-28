@@ -1,0 +1,59 @@
+# Changelog
+
+<!-- SPDX-License-Identifier: MIT -->
+
+## 0.6.0 — 2026-11-28
+
+- Added capability detection for AMD/Intel/other CPUs, cpufreq drivers,
+  available governors, and EPP. The safe/COOL/MAX profiles are hidden when the
+  CPU or helper cannot apply them.
+- Added GPU telemetry fallbacks for AMD `amdgpu` and Intel `i915`/`xe`; the
+  panel no longer says “No NVIDIA data” on non-NVIDIA systems. NVIDIA
+  board-limit/reliability throttle bits are decoded instead of shown raw.
+- Added an optional adaptive COOL guard. It applies COOL only while CPU
+  pressure is low and the GPU is busy, restores safe in CPU-bound scenes, and
+  repairs governor/EPP drift after PPD changes. NVIDIA sampling uses NVML
+  instead of spawning `nvidia-smi` every interval.
+- Added `cool_max_pct` (50–95, default 80) with panel shortcuts for 75/80/85%.
+  Older helpers fall back to 80% and report the fallback.
+- Made ASUS tools, GameMode, PPD actions, `scx_lavd`, MangoHud, and shader
+  caches explicit optional capabilities in `gaming-mode doctor`.
+- Defaults remain safe: COOL, auto-COOL, and adaptive COOL are opt-in.
+- Added `scripts/check.sh`, pure-logic tests, and GitHub Actions validation.
+- Added performance notes for PPD panel power savings, sched_ext/`scx_lavd`,
+  shader caches, and Hyprland VRR.
+- Fixed the bar widget dropping the `cool` profile from the state file.
+
+## 0.5.2
+
+- Restored the bar hit area and tooltip after the icon refactor.
+- Added `iconScale`, active/inactive bar colors, and full-screen previews.
+- Fixed helper detection when the polkit rule is root-only.
+- Added delayed auto-COOL, configurable defaults, and `doctor` cleanup checks.
+
+## 0.5.1
+
+- Fixed the bar icon hover target and tooltip.
+- Improved active/inactive icon coloring and panel header contrast.
+
+## 0.5.0
+
+- Added COOL/MAX CPU profiles, Default CPU/Auto COOL panel controls, and
+  preview images.
+- Added the narrow helper profiles and polkit rules.
+
+## 0.4.0
+
+- Added the COOL CPU max-frequency cap and helper support.
+
+## 0.3.0
+
+- Added EPP-aware CPU profiles and the safe governor helper.
+
+## 0.2.0
+
+- Added the GameMode custom hooks and login recovery unit.
+
+## 0.1.0
+
+- Initial bar widget and PPD game-mode toggle.

@@ -9,9 +9,10 @@ import qs.Ui
 // Game Mode: a reversible PPD/CPU profile toggle for the Omarchy bar.
 //
 // Default profile: PPD performance + governor powersave + EPP balance_performance.
-// The optional COOL CPU profile adds EPP power + an 80% max-frequency cap; the
-// Advanced MAX CPU override uses the performance governor. Both live in the
-// panel and need the narrow systemd/polkit helper.
+// The optional COOL CPU profile adds EPP power and a configurable cap (default
+// 80%) on the max frequency; the Advanced MAX CPU override uses the
+// performance governor. Both live in the panel and need the narrow
+// systemd/polkit helper.
 BarWidget {
   id: root
   moduleName: "io.github.miseriae.game-mode"
@@ -47,6 +48,7 @@ BarWidget {
     epp: "",
     battery: false,
     cpu_profile: "auto",
+    cool_max_pct: 0,
     helper: "absent",
     updated: 0
   })
@@ -88,7 +90,7 @@ BarWidget {
     if (active && state.helper === "legacy") parts.push("CPU helper outdated")
     if (active && state.helper === "absent") parts.push("CPU helper absent")
     if (cpuMax) parts.push("MAX CPU")
-    if (cpuCool) parts.push("COOL CPU")
+    if (cpuCool) parts.push("COOL CPU" + (state.cool_max_pct > 0 ? " " + state.cool_max_pct + "%" : ""))
     if (onBattery) parts.push("battery")
     if (busy) parts.push("working…")
     if (lastError !== "" && !busy) parts.push("error")
@@ -122,6 +124,7 @@ BarWidget {
       epp: "",
       battery: false,
       cpu_profile: "auto",
+      cool_max_pct: 0,
       helper: "absent",
       updated: 0
     }
@@ -149,7 +152,10 @@ BarWidget {
       governor: String(parsed.governor || ""),
       epp: String(parsed.epp || ""),
       battery: parsed.battery === true,
-      cpu_profile: parsed.cpu_profile === "max" ? "max" : "auto",
+      cpu_profile: parsed.cpu_profile === "max"
+        ? "max"
+        : (parsed.cpu_profile === "cool" ? "cool" : "auto"),
+      cool_max_pct: Number(parsed.cool_max_pct || 0),
       helper: String(parsed.helper || "absent"),
       updated: Number(parsed.updated || 0)
     }
@@ -401,6 +407,7 @@ BarWidget {
       x: iconSlot.width + contentRow.spacing
       anchors.verticalCenter: parent.verticalCenter
       visible: root.showLabel && root.configuredLabel !== ""
+      textFormat: Text.PlainText
       text: root.configuredLabel
       color: root.iconColor
       font.family: button.fontFamily

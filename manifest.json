@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.miseriae.game-mode",
   "name": "Game Mode",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "author": "miseriae",
   "license": "MIT",
-  "description": "A reversible game-mode toggle for the Omarchy bar: PPD performance with the efficient amd-pstate governor, a live thermal/status panel, and an optional advanced CPU override.",
+  "description": "A reversible game-mode toggle for the Omarchy bar: PPD performance, capability-aware CPU profiles, live thermal/status panel, and an optional adaptive COOL guard.",
   "kinds": [
     "bar-widget"
   ],
@@ -14,7 +14,7 @@
   },
   "barWidget": {
     "displayName": "Game Mode",
-    "description": "Toggle game mode and inspect the CPU governor, PPD profile, and GPU/CPU thermals.",
+    "description": "Toggle game mode and inspect the PPD profile, CPU capabilities, and GPU/CPU thermals.",
     "category": "System",
     "aliases": [
       "game",
@@ -24,6 +24,8 @@
       "cpu",
       "power",
       "max",
+      "cool",
+      "adaptive",
       "thermal"
     ],
     "allowMultiple": false,
