@@ -2,6 +2,11 @@
 
 <!-- SPDX-License-Identifier: MIT -->
 
+## 0.6.1 — 2026-11-28
+
+- Compacted the active COOL panel so the MAX controls fit on a 1440p screen.
+- Refreshed the panel and full-desktop previews for the 0.6.x UI.
+
 ## 0.6.0 — 2026-11-28
 
 - Added capability detection for AMD/Intel/other CPUs, cpufreq drivers,

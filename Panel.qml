@@ -394,7 +394,7 @@ Panel {
         InfoPair { label: "Reasons"; value: root.reasonsValue }
         InfoPair { label: "CPU profile"; value: root.cpuProfileValue }
         InfoPair { label: "Default CPU"; value: root.defaultCpuProfile }
-        InfoPair { label: "COOL cap"; value: root.coolMaxPct + "%"; visible: root.canCool }
+        InfoPair { label: "COOL cap"; value: root.coolMaxPct + "%"; visible: root.canCool && !root.cpuCool }
         InfoPair { label: "Auto COOL"; value: root.autoCoolValue }
         InfoPair { label: "Adaptive COOL"; value: root.adaptiveValue }
         InfoPair { label: "Battery"; value: root.batteryValue }
@@ -761,10 +761,10 @@ Panel {
             width: parent.width
             wrapMode: Text.Wrap
             visible: root.helperInstalled
-            text: "Defaults for new sessions: CPU " + root.defaultCpuProfile
-              + " · auto COOL " + root.autoCoolValue
-              + " · adaptive COOL " + root.adaptiveValue
-              + " · COOL cap " + root.coolMaxPct + "%."
+            text: "Defaults: " + root.defaultCpuProfile
+              + " · auto " + root.autoCoolValue
+              + " · adaptive " + root.adaptiveValue
+              + " · cap " + root.coolMaxPct + "%"
             color: root.muted
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
@@ -772,7 +772,7 @@ Panel {
 
           Button {
             width: parent.width
-            visible: root.helperInstalled && root.canCool
+            visible: root.helperInstalled && root.canCool && !root.cpuCool
             enabled: !root.busy
             text: root.defaultCpuProfile === "safe" ? "Use COOL by default" : "Use safe by default"
             foreground: root.fg
@@ -799,7 +799,7 @@ Panel {
             width: parent.width
             wrapMode: Text.Wrap
             visible: root.helperInstalled && root.canCool
-            text: "Adaptive COOL caps the CPU only while CPU pressure is low and the GPU is busy; it restores safe in CPU-bound scenes."
+            text: "Adaptive: caps only at low CPU pressure + high GPU load."
             color: root.muted
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
@@ -845,7 +845,7 @@ Panel {
             width: parent.width
             wrapMode: Text.Wrap
             visible: root.helperInstalled && root.canMax && !root.cpuMax && !root.cpuConfirm
-            text: "Optional: performance governor for CPU-bound games. Off by default; it can increase heat, noise, and power draw."
+            text: "MAX CPU: performance governor for CPU-bound games; more heat/noise."
             color: root.muted
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall

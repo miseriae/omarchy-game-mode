@@ -42,7 +42,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 APP = "gaming-mode"
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 
 PPD_NAME = "net.hadess.PowerProfiles"
 PPD_PATH = "/net/hadess/PowerProfiles"
