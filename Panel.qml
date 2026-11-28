@@ -65,14 +65,23 @@ Panel {
   readonly property bool autoCoolActive: current ? current.auto_cool_active === true : false
   readonly property string defaultCpuProfile: current && current.default_cpu_profile
     ? String(current.default_cpu_profile) : "safe"
-  readonly property string autoCoolValue: autoCoolDelay > 0
-    ? (String(autoCoolDelay) + "s" + (autoCoolActive ? " · pending" : ""))
-    : "off"
+  readonly property string autoCoolValue: {
+    var text = autoCoolDelay > 0 ? (String(autoCoolDelay) + "s") : "off"
+    if (autoCoolActive)
+      text += " · pending"
+    else if (!active && autoCoolDelay > 0)
+      text += " · next"
+    return text
+  }
   readonly property bool adaptiveCool: current ? current.adaptive_cool === true : false
   readonly property bool guardActive: current ? current.guard_active === true : false
-  readonly property string adaptiveValue: adaptiveCool
-    ? (guardActive ? "on · guard running" : "on")
-    : "off"
+  readonly property string adaptiveValue: {
+    var text = adaptiveCool ? (guardActive ? "on · guard running" : "on") : "off"
+    if (!active && adaptiveCool)
+      text += " · next"
+    return text
+  }
+  readonly property string coolMaxValue: String(coolMaxPct) + "% · default"
   readonly property bool helperInstalled: current ? current.helper !== "absent" : false
   readonly property string helperMode: current && current.helper ? String(current.helper) : "absent"
   readonly property bool onBattery: hostWidget ? hostWidget.onBattery === true : false
@@ -98,7 +107,9 @@ Panel {
     if (!current) return "?"
     var ppd = current.ppd || "?"
     var baseline = current.baseline || ""
-    return baseline !== "" ? ppd + "  (baseline " + baseline + ")" : ppd
+    if (!active || baseline === "" || ppd === baseline)
+      return ppd
+    return ppd + "  (baseline " + baseline + ")"
   }
   readonly property string governorValue: current
     ? ((current.governor || "?") + "  /  EPP " + (current.epp || "?"))
@@ -394,7 +405,7 @@ Panel {
         InfoPair { label: "Reasons"; value: root.reasonsValue }
         InfoPair { label: "CPU profile"; value: root.cpuProfileValue }
         InfoPair { label: "Default CPU"; value: root.defaultCpuProfile }
-        InfoPair { label: "COOL cap"; value: root.coolMaxPct + "%"; visible: root.canCool && !root.cpuCool }
+        InfoPair { label: "COOL cap"; value: root.coolMaxValue; visible: root.canCool && !root.cpuCool }
         InfoPair { label: "Auto COOL"; value: root.autoCoolValue }
         InfoPair { label: "Adaptive COOL"; value: root.adaptiveValue }
         InfoPair { label: "Battery"; value: root.batteryValue }

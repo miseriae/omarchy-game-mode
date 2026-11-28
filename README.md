@@ -497,7 +497,7 @@ and a recovery plan.
 ## Marketplace metadata
 
 - Plugin ID: `io.github.miseriae.game-mode`
-- Version: `0.6.1`
+- Version: `0.6.2`
 - Category: `System`
 - Tags: `bar`, `games`, `power-management`
 - Preview: `preview.png`

@@ -2,6 +2,12 @@
 
 <!-- SPDX-License-Identifier: MIT -->
 
+## 0.6.2 — 2026-11-28
+
+- Clarified the off-state panel: the PPD baseline is no longer repeated when it
+  matches the active profile, and COOL/auto/adaptive defaults are marked as
+  defaults/next-session values.
+
 ## 0.6.1 — 2026-11-28
 
 - Compacted the active COOL panel so the MAX controls fit on a 1440p screen.
