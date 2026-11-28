@@ -317,7 +317,7 @@ Panel {
               Text {
                 textFormat: Text.PlainText
                 text: root.iconGlyph
-                color: root.active ? root.accent : root.muted
+                color: root.active ? root.fg : root.muted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.title
               }
@@ -335,7 +335,7 @@ Panel {
             Text {
               textFormat: Text.PlainText
               text: root.active ? "ON  ·  " + root.reasonsValue : "OFF"
-              color: root.active ? (root.cpuMax ? root.urgent : root.accent) : root.muted
+              color: root.active ? (root.cpuMax ? root.urgent : root.fg) : root.muted
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
             }
@@ -347,7 +347,7 @@ Panel {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             text: root.cpuMax ? "MAX CPU" : (root.cpuCool ? "COOL CPU" : (root.onBattery ? "BATTERY" : "AC"))
-            color: root.cpuMax ? root.urgent : (root.cpuCool ? root.accent : root.muted)
+            color: root.cpuMax ? root.urgent : (root.cpuCool ? root.fg : root.muted)
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
             font.letterSpacing: 1

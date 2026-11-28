@@ -346,7 +346,7 @@ tooltip/panel carries the `COOL CPU` / `MAX CPU` text.
 ## Marketplace metadata
 
 - Plugin ID: `io.github.miseriae.game-mode`
-- Version: `0.5.1`
+- Version: `0.5.2`
 - Category: `System`
 - Tags: `bar`, `games`, `power-management`
 - Preview: `preview.png`

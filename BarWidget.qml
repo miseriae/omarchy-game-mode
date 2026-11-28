@@ -66,7 +66,11 @@ BarWidget {
   readonly property bool governorWarning: active && !cpuMax && state.governor !== "" && state.governor !== "powersave"
   readonly property bool eppWarning: active && !cpuMax && state.epp !== "" && state.epp !== (cpuCool ? "power" : "balance_performance")
 
-  readonly property color activeColor: (cpuMax || governorWarning || eppWarning) ? Color.urgent : Color.accent
+  readonly property color iconColor: {
+    if (!active) return Color.muted
+    if (cpuMax || governorWarning || eppWarning) return Color.urgent
+    return button.foreground
+  }
 
   readonly property string tooltipText: {
     var parts = []
@@ -352,7 +356,7 @@ BarWidget {
         fixedHeight: Style.bar.iconSlot
         tooltipText: root.tooltipText
         active: root.active
-        activeColor: root.activeColor
+        activeColor: root.iconColor
         horizontalMargin: 0
         verticalPadding: 0
 
@@ -376,7 +380,7 @@ BarWidget {
         fontFamily: button.fontFamily
         fontSize: Style.bar.iconCanvas
         paintedSize: Math.max(Style.bar.iconSize, Math.round(Style.bar.iconSize * root.iconScale))
-        color: root.active ? root.activeColor : button.foreground
+        color: root.iconColor
         scale: button.pressScale
       }
 
@@ -384,7 +388,7 @@ BarWidget {
         anchors.centerIn: parent
         visible: root.iconGlyph === "" && !barLabel.visible
         text: "GAME"
-        color: root.active ? root.activeColor : button.foreground
+        color: root.iconColor
         font.family: button.fontFamily
         font.pixelSize: Style.font.bodySmall
         font.letterSpacing: 1
@@ -398,7 +402,7 @@ BarWidget {
       anchors.verticalCenter: parent.verticalCenter
       visible: root.showLabel && root.configuredLabel !== ""
       text: root.configuredLabel
-      color: root.active ? root.activeColor : button.foreground
+      color: root.iconColor
       font.family: button.fontFamily
       font.pixelSize: Style.font.body
       renderType: Text.NativeRendering
