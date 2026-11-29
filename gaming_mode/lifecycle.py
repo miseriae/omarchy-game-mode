@@ -17,9 +17,12 @@ from .hardware import (
     cool_max_ok,
     cpu_profiles,
     epp,
+    epp_mismatches,
     epp_supported,
     epp_supports,
     governor,
+    governors,
+    governors_ok,
     helper_available,
     helper_cool_pct_available,
     helper_status,
@@ -82,12 +85,8 @@ def _activate(reason: str, allow_battery: bool) -> int:
             )
             if profile_helper_available():
                 if (
-                    governor() != desired_governor
-                    or (
-                        epp_supported()
-                        and epp_supports(desired_epp)
-                        and epp() != desired_epp
-                    )
+                    not governors_ok(desired_governor)
+                    or bool(epp_mismatches(desired_epp))
                     or (profile == "cool" and not cool_max_ok(cool_pct))
                 ):
                     if profile == "cool":
@@ -103,7 +102,7 @@ def _activate(reason: str, allow_battery: bool) -> int:
                         )
                     else:
                         log().warning("could not reapply CPU profile %s: %s", profile, error)
-            elif legacy_helper_available() and governor() != desired_governor:
+            elif legacy_helper_available() and not governors_ok(desired_governor):
                 ok, error = set_governor(desired_governor)
                 if ok:
                     state["governor_managed"] = True
@@ -270,12 +269,8 @@ def _activate(reason: str, allow_battery: bool) -> int:
                 cancel_auto_cool()
 
         cpu_problem = apply_profile and (
-            current_governor != ("performance" if profile == "max" else DESIRED_GOVERNOR)
-            or (
-                epp_supported()
-                and epp_supports(desired_epp)
-                and current_epp != desired_epp
-            )
+            not governors_ok("performance" if profile == "max" else DESIRED_GOVERNOR)
+            or bool(epp_mismatches(desired_epp))
             or (profile == "cool" and not cool_ok)
         )
         if helper == "installed" and not apply_profile:
@@ -356,7 +351,7 @@ def _deactivate(force: bool, reason: str | None, quiet: bool = False) -> int:
             state.get("governor_managed")
             or state.get("epp_managed")
             or state.get("cpu_profile") in ("cool", "max")
-            or (helper_available() and governor() == "performance")
+            or (helper_available() and "performance" in governors())
         ):
             if helper_available():
                 ok, error = restore_governor_profile()

@@ -49,6 +49,7 @@ class HardwareTests(unittest.TestCase):
                 "available_governors",
                 return_value=["performance", "powersave"],
             ),
+            mock.patch.object(hardware, "cpu_policy_snapshots", return_value=[]),
         ):
             self.assertEqual(hardware.cpu_profiles(), ["safe", "cool", "max"])
 
@@ -62,6 +63,7 @@ class HardwareTests(unittest.TestCase):
                 "available_governors",
                 return_value=["conservative", "performance", "powersave"],
             ),
+            mock.patch.object(hardware, "cpu_policy_snapshots", return_value=[]),
             mock.patch.object(hardware, "epp_supported", return_value=False),
         ):
             self.assertEqual(hardware.cpu_profiles(), ["safe", "cool", "max"])
@@ -123,6 +125,8 @@ class HardwareTests(unittest.TestCase):
             mock.patch.object(lifecycle, "epp", return_value="balance_performance"),
             mock.patch.object(lifecycle, "epp_supported", return_value=True),
             mock.patch.object(lifecycle, "epp_supports", return_value=True),
+            mock.patch.object(lifecycle, "governors_ok", return_value=True),
+            mock.patch.object(lifecycle, "epp_mismatches", return_value=[]),
             mock.patch.object(lifecycle, "helper_status", return_value=helper),
             mock.patch.object(lifecycle, "on_battery", return_value=False),
             mock.patch.object(

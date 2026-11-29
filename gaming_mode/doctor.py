@@ -257,6 +257,29 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             ", ".join(profiles) or "none",
         ),
     )
+    policies = cpu_caps.get("policies") or []
+    policy_governors = sorted(set(cpu_caps.get("governors") or []))
+    policy_epps = sorted(set(cpu_caps.get("epps") or []))
+    if policies:
+        _doctor_line(
+            lines,
+            "ok",
+            "CPU policies: %s; governor %s; EPP %s"
+            % (
+                len(policies),
+                ", ".join(policy_governors) or "?",
+                ", ".join(policy_epps) or "n/a",
+            ),
+        )
+    if len(policy_governors) > 1 or len(policy_epps) > 1:
+        _doctor_line(
+            lines,
+            "warn",
+            "CPU policies disagree; the guard repairs all policies, but the "
+            "display shows the first policy's values",
+        )
+        if payload.get("active"):
+            fails += 1
     if not cpu_caps.get("epp_supported"):
         _doctor_line(
             lines,

@@ -18,6 +18,20 @@ from .constants import (
 )
 from .util import log, read_first, read_text, run, to_number
 
+CPU_ROOT = Path("/sys/devices/system/cpu")
+POWER_SUPPLY_ROOT = Path("/sys/class/power_supply")
+DRM_ROOT = Path("/sys/class/drm")
+AC_SUPPLY_TYPES = {
+    "Mains",
+    "USB",
+    "USB_ACA",
+    "USB_CDP",
+    "USB_DCP",
+    "USB_PD",
+    "USB_PD_DRP",
+    "USB_TYPE_C",
+}
+
 _helper_capabilities_cache: dict[tuple[float, int], dict] = {}
 
 def ppd_get() -> str:
@@ -81,21 +95,120 @@ def ppd_set(profile: str) -> bool:
     return False
 
 
-def cpu_attr(name: str) -> str:
-    return read_first(
+def cpu_policy_dirs() -> list[Path]:
+    """Return unique cpufreq policy directories, with a cpu0 fallback."""
+    dirs: list[Path] = []
+    for pattern in ("cpufreq/policy[0-9]*", "cpu[0-9]*/cpufreq"):
+        found = sorted(CPU_ROOT.glob(pattern))
+        if found:
+            dirs = found
+            break
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for path in dirs:
+        try:
+            key = str(path.resolve())
+        except OSError:
+            key = str(path)
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+    return unique
+
+
+def cpu_attr_values(name: str) -> list[str]:
+    values: list[str] = []
+    for path in cpu_policy_dirs():
+        value = read_text(path / name)
+        if value:
+            values.append(value)
+    if values:
+        return values
+    fallback = read_first(
         [
-            f"/sys/devices/system/cpu/cpu0/cpufreq/{name}",
-            f"/sys/devices/system/cpu/cpufreq/policy0/{name}",
+            str(CPU_ROOT / "cpu0" / "cpufreq" / name),
+            str(CPU_ROOT / "cpufreq" / "policy0" / name),
         ]
     )
+    return [fallback] if fallback else []
+
+
+def cpu_attr(name: str) -> str:
+    values = cpu_attr_values(name)
+    return values[0] if values else ""
+
+
+def cpu_policy_snapshots() -> list[dict]:
+    """Return per-policy governor/EPP/frequency data for hybrid CPUs."""
+    snapshots: list[dict] = []
+    for path in cpu_policy_dirs():
+        max_freq = to_number(read_text(path / "scaling_max_freq"))
+        hw_max = to_number(read_text(path / "cpuinfo_max_freq"))
+        snapshots.append(
+            {
+                "policy": path.name,
+                "governor": read_text(path / "scaling_governor"),
+                "epp": read_text(path / "energy_performance_preference"),
+                "epp_preferences": read_text(
+                    path / "energy_performance_available_preferences"
+                ).split(),
+                "governors": read_text(path / "scaling_available_governors").split(),
+                "max_freq_mhz": max_freq / 1000.0 if max_freq is not None else None,
+                "hw_max_freq_mhz": hw_max / 1000.0 if hw_max is not None else None,
+            }
+        )
+    if snapshots:
+        return snapshots
+
+    # Older kernels may expose only cpu0/cpufreq or policy0/cpufreq.
+    fallback = CPU_ROOT / "cpu0" / "cpufreq"
+    if not fallback.is_dir():
+        fallback = CPU_ROOT / "cpufreq" / "policy0"
+    if fallback.is_dir():
+        max_freq = to_number(read_text(fallback / "scaling_max_freq"))
+        hw_max = to_number(read_text(fallback / "cpuinfo_max_freq"))
+        snapshots.append(
+            {
+                "policy": "policy0",
+                "governor": read_text(fallback / "scaling_governor"),
+                "epp": read_text(fallback / "energy_performance_preference"),
+                "epp_preferences": read_text(
+                    fallback / "energy_performance_available_preferences"
+                ).split(),
+                "governors": read_text(
+                    fallback / "scaling_available_governors"
+                ).split(),
+                "max_freq_mhz": max_freq / 1000.0 if max_freq is not None else None,
+                "hw_max_freq_mhz": hw_max / 1000.0 if hw_max is not None else None,
+            }
+        )
+    return snapshots
 
 
 def governor() -> str:
     return cpu_attr("scaling_governor")
 
 
+def governors() -> list[str]:
+    values: list[str] = []
+    for snapshot in cpu_policy_snapshots():
+        value = snapshot["governor"]
+        if value and value not in values:
+            values.append(value)
+    return values or ([governor()] if governor() else [])
+
+
 def epp() -> str:
     return cpu_attr("energy_performance_preference")
+
+
+def epps() -> list[str]:
+    values: list[str] = []
+    for snapshot in cpu_policy_snapshots():
+        value = snapshot["epp"]
+        if value and value not in values:
+            values.append(value)
+    return values or ([epp()] if epp() else [])
 
 
 def cpu_max_freq() -> float | None:
@@ -103,9 +216,27 @@ def cpu_max_freq() -> float | None:
     return value / 1000.0 if value is not None else None
 
 
+def cpu_max_freqs() -> list[float]:
+    values: list[float] = []
+    for snapshot in cpu_policy_snapshots():
+        value = snapshot["max_freq_mhz"]
+        if value is not None:
+            values.append(value)
+    return values
+
+
 def cpu_hw_max_freq() -> float | None:
     value = to_number(cpu_attr("cpuinfo_max_freq"))
     return value / 1000.0 if value is not None else None
+
+
+def cpu_hw_max_freqs() -> list[float]:
+    values: list[float] = []
+    for snapshot in cpu_policy_snapshots():
+        value = snapshot["hw_max_freq_mhz"]
+        if value is not None:
+            values.append(value)
+    return values
 
 
 def cpu_model() -> str:
@@ -130,20 +261,56 @@ def cpufreq_driver() -> str:
 
 
 def available_governors() -> list[str]:
-    return cpu_attr("scaling_available_governors").split()
+    lists = [
+        snapshot["governors"]
+        for snapshot in cpu_policy_snapshots()
+        if snapshot["governors"]
+    ]
+    if not lists:
+        return cpu_attr("scaling_available_governors").split()
+    return [item for item in lists[0] if all(item in other for other in lists[1:])]
 
 
 def epp_supported() -> bool:
-    return bool(cpu_attr("energy_performance_preference"))
+    return any(snapshot["epp"] for snapshot in cpu_policy_snapshots()) or bool(
+        cpu_attr("energy_performance_preference")
+    )
 
 
 def available_epp() -> list[str]:
-    return cpu_attr("energy_performance_available_preferences").split()
+    lists = [
+        snapshot["epp_preferences"]
+        for snapshot in cpu_policy_snapshots()
+        if snapshot["epp_preferences"]
+    ]
+    if not lists:
+        return cpu_attr("energy_performance_available_preferences").split()
+    return [item for item in lists[0] if all(item in other for other in lists[1:])]
 
 
 def epp_supports(value: str) -> bool:
     prefs = available_epp()
     return value in prefs if prefs else epp_supported()
+
+
+def governors_ok(expected: str) -> bool:
+    values = [snapshot["governor"] for snapshot in cpu_policy_snapshots()]
+    values = [value for value in values if value]
+    return bool(values) and all(value == expected for value in values)
+
+
+def epp_mismatches(expected: str) -> list[str]:
+    mismatches: list[str] = []
+    for snapshot in cpu_policy_snapshots():
+        value = snapshot["epp"]
+        if not value:
+            continue
+        prefs = snapshot["epp_preferences"]
+        if prefs and expected not in prefs:
+            continue
+        if value != expected and value not in mismatches:
+            mismatches.append(value)
+    return mismatches
 
 
 def cpu_profiles() -> list[str]:
@@ -154,6 +321,18 @@ def cpu_profiles() -> list[str]:
     governors = available_governors()
     if not governors:
         governors = [governor()] if governor() else []
+    policies = cpu_policy_snapshots()
+    if policies:
+        # A profile is safe to advertise only when every policy exposes the
+        # governor it needs; otherwise the helper would apply it partially.
+        governors = [
+            item
+            for item in governors
+            if all(
+                not snapshot["governors"] or item in snapshot["governors"]
+                for snapshot in policies
+            )
+        ]
     profiles = []
     if "powersave" in governors:
         profiles.append("safe")
@@ -172,15 +351,19 @@ def cpu_profiles() -> list[str]:
 def cpu_capabilities() -> dict:
     helper = helper_status()
     caps = helper_capabilities()
+    policies = cpu_policy_snapshots()
     return {
         "vendor": cpu_vendor(),
         "model": cpu_model(),
         "driver": cpufreq_driver(),
         "governor": governor(),
+        "governors": governors(),
         "epp": epp(),
+        "epps": epps(),
         "epp_supported": epp_supported(),
         "epp_preferences": available_epp(),
-        "governors": available_governors(),
+        "governors_available": available_governors(),
+        "policies": policies,
         "profiles": cpu_profiles(),
         "helper": helper,
         "helper_version": caps.get("version", 0),
@@ -247,29 +430,49 @@ def system_capabilities() -> dict:
 
 
 def cool_max_ok(pct: int = COOL_MAX_PCT) -> bool:
-    current = cpu_max_freq()
-    hw_max = cpu_hw_max_freq()
-    if current is None or hw_max is None:
-        return False
-    return current <= hw_max * pct / 100.0 + 1.0
+    checked = 0
+    for snapshot in cpu_policy_snapshots():
+        current = snapshot["max_freq_mhz"]
+        hw_max = snapshot["hw_max_freq_mhz"]
+        if current is None:
+            continue
+        if hw_max is None:
+            return False
+        checked += 1
+        if current > hw_max * pct / 100.0 + 1.0:
+            return False
+    return checked > 0
+
+
+def power_supply_summary() -> list[dict]:
+    supplies: list[dict] = []
+    for entry in sorted(POWER_SUPPLY_ROOT.glob("*")):
+        kind = read_text(entry / "type")
+        if not kind:
+            continue
+        supplies.append(
+            {
+                "name": entry.name,
+                "type": kind,
+                "online": read_text(entry / "online"),
+                "present": read_text(entry / "present"),
+                "status": read_text(entry / "status"),
+            }
+        )
+    return supplies
 
 
 def on_battery() -> bool:
     ac_online = False
     battery_present = False
-    for entry in glob.glob("/sys/class/power_supply/*"):
-        try:
-            kind = Path(entry, "type").read_text(encoding="utf-8").strip()
-        except OSError:
-            continue
+    for supply in power_supply_summary():
+        kind = supply["type"]
         if kind == "Battery":
-            battery_present = True
-        elif kind in ("Mains", "USB"):
-            try:
-                if Path(entry, "online").read_text(encoding="utf-8").strip() == "1":
-                    ac_online = True
-            except OSError:
-                pass
+            if supply["present"] not in ("0", "false"):
+                battery_present = True
+        elif kind in AC_SUPPLY_TYPES or kind.startswith("USB"):
+            if supply["online"] == "1":
+                ac_online = True
     return battery_present and not ac_online
 
 

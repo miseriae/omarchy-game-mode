@@ -101,6 +101,7 @@ class LogicTests(unittest.TestCase):
                 "available_governors",
                 return_value=["performance", "powersave"],
             ),
+            mock.patch.object(hardware, "cpu_policy_snapshots", return_value=[]),
         ):
             self.assertEqual(hardware.cpu_profiles(), ["safe", "cool", "max"])
 

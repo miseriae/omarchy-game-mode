@@ -3,15 +3,21 @@ from __future__ import annotations
 from .config import load_config
 from .constants import COOL_EPP, DESIRED_GOVERNOR, SAFE_EPP
 from .hardware import (
+    cool_max_ok,
     cpu_hw_max_freq,
     cpu_max_freq,
     cpu_profiles,
     cpu_vendor,
     cpufreq_driver,
+    cpu_policy_snapshots,
     epp,
+    epp_mismatches,
     epp_supported,
     epp_supports,
     governor,
+    governors,
+    governors_ok,
+    epps,
     helper_status,
     on_battery,
     ppd_get,
@@ -25,8 +31,10 @@ def status_payload(thermal: bool = False) -> dict:
     state = load_state()
     actual = ppd_get()
     ppd_available = bool(actual)
-    gov = governor()
-    energy_pref = epp()
+    gov_values = governors()
+    epp_values = epps()
+    gov = gov_values[0] if gov_values else governor()
+    energy_pref = epp_values[0] if epp_values else epp()
     battery = on_battery()
     helper = helper_status()
     active = bool(state.get("active"))
@@ -48,26 +56,21 @@ def status_payload(thermal: bool = False) -> dict:
         epp_ok = (
             not epp_managed
             or not epp_supports("performance")
-            or energy_pref == "performance"
+            or not epp_mismatches("performance")
         )
         cool_ok = True
     elif cpu_profile == "cool":
         epp_ok = (
             not epp_managed
             or not epp_supports(COOL_EPP)
-            or (helper == "installed" and energy_pref == COOL_EPP)
+            or (helper == "installed" and not epp_mismatches(COOL_EPP))
         )
-        cool_ok = (
-            helper == "installed"
-            and current_max is not None
-            and cool_limit is not None
-            and current_max <= cool_limit + 1.0
-        )
+        cool_ok = helper == "installed" and cool_max_ok(cool_pct)
     elif helper == "installed":
         epp_ok = (
             not epp_managed
             or not epp_supports(SAFE_EPP)
-            or energy_pref == SAFE_EPP
+            or not epp_mismatches(SAFE_EPP)
         )
         cool_ok = True
     else:
@@ -83,8 +86,11 @@ def status_payload(thermal: bool = False) -> dict:
         "ppd_set": state.get("ppd", ""),
         "baseline": state.get("baseline", ""),
         "governor": gov,
+        "governors": gov_values,
         "epp": energy_pref,
+        "epps": epp_values,
         "epp_supported": epp_managed,
+        "cpu_policies": cpu_policy_snapshots(),
         "battery": battery,
         "cpu_profile": cpu_profile,
         "cpu_max_freq_mhz": current_max,
@@ -103,7 +109,7 @@ def status_payload(thermal: bool = False) -> dict:
         "helper": helper,
         "governor_managed": bool(state.get("governor_managed", False)),
         "epp_managed": bool(state.get("epp_managed", False)),
-        "governor_ok": (not active) or (gov == desired),
+        "governor_ok": (not active) or governors_ok(desired),
         "epp_ok": epp_ok,
         "ppd_ok": (not active)
         or (not ppd_available)
@@ -115,6 +121,13 @@ def status_payload(thermal: bool = False) -> dict:
     if thermal:
         payload.update(thermal_snapshot())
     return payload
+
+
+def _joined(values: list | None, fallback: str | None) -> str:
+    values = [str(value) for value in (values or []) if value]
+    if len(set(values)) > 1:
+        return "/".join(dict.fromkeys(values))
+    return values[0] if values else (fallback or "?")
 
 
 def _ppd_detail(payload: dict) -> str:
@@ -143,9 +156,9 @@ def format_status(payload: dict) -> str:
         ),
         "Governor: %s%s; EPP: %s%s"
         % (
-            payload.get("governor") or "?",
+            _joined(payload.get("governors"), payload.get("governor")),
             "" if payload.get("governor_ok") else "  [WARNING]",
-            (payload.get("epp") or "n/a")
+            _joined(payload.get("epps"), payload.get("epp"))
             if payload.get("epp_supported")
             else "n/a",
             "" if payload.get("epp_ok") else "  [WARNING]",

@@ -65,8 +65,12 @@ if (( ${#gov_files[@]} == 0 )); then
   exit 1
 fi
 
+failed=0
 for file in "${gov_files[@]}"; do
-  printf '%s\n' "$governor" > "$file"
+  if ! printf '%s\n' "$governor" > "$file" 2>/dev/null; then
+    echo "warning: could not write governor to $file" >&2
+    failed=1
+  fi
 done
 
 if [[ -n $epp ]]; then
@@ -85,7 +89,10 @@ if [[ -n $epp ]]; then
         unsupported=1
         continue
       fi
-      printf '%s\n' "$epp" > "$file"
+      if ! printf '%s\n' "$epp" > "$file" 2>/dev/null; then
+        echo "warning: could not write EPP to $file" >&2
+        failed=1
+      fi
     done
     if (( unsupported )); then
       echo "warning: EPP '$epp' is not supported on every policy; unsupported policies left unchanged" >&2
@@ -103,8 +110,15 @@ for file in "${max_files[@]}"; do
   dir=${file%/scaling_max_freq}
   hw=$(cat "$dir/cpuinfo_max_freq" 2>/dev/null || true)
   if [[ -n $hw ]]; then
-    printf '%s\n' "$(( hw * max_pct / 100 ))" > "$file"
+    if ! printf '%s\n' "$(( hw * max_pct / 100 ))" > "$file" 2>/dev/null; then
+      echo "warning: could not write max frequency to $file" >&2
+      failed=1
+    fi
   fi
 done
 
 logger -t gaming-mode "CPU profile $profile (governor=$governor epp=${epp:-unchanged} max=${max_pct}%)" 2>/dev/null || true
+if (( failed )); then
+  echo "CPU profile $profile applied only partially; see warnings above" >&2
+  exit 1
+fi

@@ -4,7 +4,12 @@ import argparse
 import time
 from .constants import COOL_EPP, DESIRED_GOVERNOR, SAFE_EPP
 from .config import load_config
-from .hardware import cool_max_ok, cpu_profiles, epp, epp_supported, epp_supports, governor
+from .hardware import (
+    cool_max_ok,
+    cpu_profiles,
+    epp_mismatches,
+    governors_ok,
+)
 from .lifecycle import _set_cpu_profile
 from .profiles import (
     _repair_cpu_profile,
@@ -44,12 +49,8 @@ def cmd_guard(args: argparse.Namespace) -> int:
         cool_pct = state.get("cool_max_pct") or config["cool_max_pct"]
         expected_epp = COOL_EPP if profile == "cool" else SAFE_EPP
         drift = (
-            governor() != DESIRED_GOVERNOR
-            or (
-                epp_supported()
-                and epp_supports(expected_epp)
-                and epp() != expected_epp
-            )
+            not governors_ok(DESIRED_GOVERNOR)
+            or bool(epp_mismatches(expected_epp))
             or (profile == "cool" and not cool_max_ok(cool_pct))
         )
         if drift:
