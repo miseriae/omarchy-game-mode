@@ -21,6 +21,8 @@ from .util import log, read_first, read_text, run, to_number
 CPU_ROOT = Path("/sys/devices/system/cpu")
 POWER_SUPPLY_ROOT = Path("/sys/class/power_supply")
 DRM_ROOT = Path("/sys/class/drm")
+DMI_ROOT = Path("/sys/class/dmi/id")
+PLATFORM_ROOT = Path("/sys/firmware/acpi")
 AC_SUPPLY_TYPES = {
     "Mains",
     "USB",
@@ -455,10 +457,56 @@ def gpu_capabilities() -> dict:
     }
 
 
+def dmi_info() -> dict:
+    return {
+        "vendor": read_text(DMI_ROOT / "sys_vendor"),
+        "product": read_text(DMI_ROOT / "product_name"),
+        "version": read_text(DMI_ROOT / "product_version"),
+        "board": read_text(DMI_ROOT / "board_name"),
+        "bios": read_text(DMI_ROOT / "bios_version"),
+    }
+
+
+def kernel_info() -> dict:
+    return {
+        "release": os.uname().release,
+        "cmdline": read_text("/proc/cmdline"),
+    }
+
+
+def platform_profile_info() -> dict:
+    return {
+        "profile": read_text(PLATFORM_ROOT / "platform_profile"),
+        "choices": read_text(PLATFORM_ROOT / "platform_profile_choices").split(),
+    }
+
+
+def module_loaded(name: str) -> bool:
+    return (Path("/sys/module") / name).is_dir()
+
+
+def power_management_info() -> dict:
+    units = {
+        "ppd": "power-profiles-daemon.service",
+        "tlp": "tlp.service",
+        "tuned": "tuned.service",
+        "auto_cpufreq": "auto-cpufreq.service",
+        "system76_power": "system76-power.service",
+    }
+    info = {}
+    for key, unit in units.items():
+        proc = run(["systemctl", "is-active", unit], 2.0)
+        info[key] = proc.returncode == 0 and proc.stdout.strip() == "active"
+    return info
+
+
 def system_capabilities() -> dict:
     return {
         "cpu": cpu_capabilities(),
         "gpu": gpu_capabilities(),
+        "platform": dmi_info(),
+        "kernel": kernel_info(),
+        "platform_profile": platform_profile_info(),
         "tools": {
             "gamemode": shutil.which("gamemoded") is not None,
             "ppd": shutil.which("powerprofilesctl") is not None,
@@ -466,6 +514,16 @@ def system_capabilities() -> dict:
             "mangohud": shutil.which("mangohud") is not None,
             "sched_ext": Path("/sys/kernel/sched_ext/state").is_file(),
             "scx_lavd": shutil.which("scx_lavd") is not None,
+            "tlp": shutil.which("tlp-stat") is not None,
+            "tuned": shutil.which("tuned-adm") is not None,
+            "auto_cpufreq": shutil.which("auto-cpufreq") is not None,
+            "system76_power": shutil.which("system76-power") is not None,
+            "framework_tool": shutil.which("framework_tool") is not None,
+            "legion_laptop": module_loaded("legion_laptop"),
+            "msi_ec": module_loaded("msi_ec"),
+            "hp_wmi": module_loaded("hp_wmi"),
+            "dell_smm_hwmon": module_loaded("dell_smm_hwmon"),
+            "tuxedo_io": module_loaded("tuxedo_io"),
         },
     }
 

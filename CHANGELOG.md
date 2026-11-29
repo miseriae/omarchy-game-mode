@@ -22,7 +22,23 @@
 - Fixed the `status` PPD detail when only a baseline is known, and translated
   the remaining panel/bar status strings. `scripts/check.sh` now verifies that
   every `strings.t(...)` key exists in `i18n/en.json`.
-- Added installer, uninstaller, and boot-aware recovery tests (40 total).
+- Checked governor, EPP, and frequency caps across every cpufreq policy, so
+  Intel P/E hybrids and multi-policy AMD/Intel systems cannot report a partial
+  COOL cap as healthy. The helper now continues across policy failures and
+  reports partial application.
+- Recognized USB-C PD/type-C/CDP/DCP AC supplies and removable/multiple
+  batteries in the CLI battery state.
+- Added helper capability v3 and restore profiles for captured governor/EPP
+  baselines, fixing exit behavior on PPD-less systems without changing the PPD
+  path.
+- Added integrated/discrete GPU role detection (including Intel Arc local
+  memory and runtime state), NVML telemetry fallback, multi-GPU selection, and
+  a `gpu_source` config override. The guard now holds instead of using the iGPU
+  when a discrete GPU exists but has no telemetry.
+- Added DMI/kernel/platform-profile diagnostics, PSI and power-manager conflict
+  warnings, vendor tool/module detection, and broader fan hwmon coverage.
+- Added installer, uninstaller, boot-aware recovery, multi-policy CPU, AC/battery,
+  GPU topology, and platform/fan tests (64 total).
 
 ## 0.7.1 — 2026-11-29
 

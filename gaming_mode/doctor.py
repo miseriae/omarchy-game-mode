@@ -15,6 +15,7 @@ from .hardware import (
     helper_cool_available,
     helper_cool_pct_available,
     helper_status,
+    power_management_info,
 )
 from .paths import config_file, plugin_root, state_file
 from .profiles import auto_cool_active, guard_active
@@ -243,6 +244,75 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     payload = status_payload(thermal=True)
     active = bool(payload.get("active"))
     capabilities = payload.get("capabilities") or {}
+    platform = capabilities.get("platform") or {}
+    kernel = capabilities.get("kernel") or {}
+    profile = capabilities.get("platform_profile") or {}
+    if platform.get("vendor") or platform.get("product"):
+        _doctor_line(
+            lines,
+            "ok",
+            "platform: %s %s; board %s; BIOS %s; kernel %s"
+            % (
+                platform.get("vendor") or "?",
+                platform.get("product") or "?",
+                platform.get("board") or "?",
+                platform.get("bios") or "?",
+                kernel.get("release") or "?",
+            ),
+        )
+    if profile.get("profile"):
+        _doctor_line(
+            lines,
+            "ok",
+            "platform profile: %s%s"
+            % (
+                profile.get("profile"),
+                " (" + ", ".join(profile.get("choices") or []) + ")"
+                if profile.get("choices")
+                else "",
+            ),
+        )
+    if not Path("/proc/pressure/cpu").is_file():
+        _doctor_line(
+            lines,
+            "warn",
+            "CPU pressure/PSI is unavailable; adaptive COOL cannot sample",
+        )
+    power = power_management_info()
+    conflicting = [
+        name
+        for name, enabled in power.items()
+        if enabled and name != "ppd"
+    ]
+    if power.get("ppd"):
+        _doctor_line(lines, "ok", "PPD service is active")
+    for name in conflicting:
+        _doctor_line(
+            lines,
+            "warn",
+            "%s is active and may override the gaming-mode governor/EPP"
+            % name.replace("_", "-"),
+        )
+    vendor_tools = [
+        name.replace("_", "-")
+        for name, present in (capabilities.get("tools") or {}).items()
+        if name
+        in (
+            "tlp",
+            "tuned",
+            "auto_cpufreq",
+            "system76_power",
+            "framework_tool",
+            "legion_laptop",
+            "msi_ec",
+            "hp_wmi",
+            "dell_smm_hwmon",
+            "tuxedo_io",
+        )
+        and present
+    ]
+    if vendor_tools:
+        _doctor_line(lines, "ok", "vendor tools/modules: " + ", ".join(vendor_tools))
     cpu_caps = capabilities.get("cpu") or cpu_capabilities()
     gpu_caps = capabilities.get("gpu") or gpu_capabilities()
     tools = capabilities.get("tools") or {}
@@ -660,6 +730,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     "capabilities": capabilities,
                     "ppd_actions": actions,
                     "monitors": monitors,
+                    "power": power,
                     "state": {
                         "active": active,
                         "reasons": payload.get("reasons", []),

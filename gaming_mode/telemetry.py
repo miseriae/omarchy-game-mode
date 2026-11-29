@@ -11,6 +11,23 @@ from .constants import THROTTLE_BITS
 from .hardware import DRM_ROOT, drm_cards
 from .util import read_text, run, to_number
 
+HWMON_ROOT = Path("/sys/class/hwmon")
+CPU_FAN_DRIVERS = {
+    "acer",
+    "asus",
+    "asus_ec_sensors",
+    "cros_ec",
+    "dell_smm",
+    "gigabyte",
+    "hp",
+    "it87",
+    "msi",
+    "nct6775",
+    "system76",
+    "thinkpad",
+    "tuxedo",
+}
+
 class _NvmlUtilization(ctypes.Structure):
     _fields_ = [
         ("gpu", ctypes.c_uint),
@@ -117,7 +134,7 @@ def _nvml_ready() -> bool:
 
 def nvidia_utilization_nvml() -> float | None:
     """Read NVIDIA utilization through NVML without spawning nvidia-smi."""
-    if not _nvml_ready():
+    if not _nvml_ready() or not hasattr(_nvml_lib, "nvmlDeviceGetUtilizationRates"):
         return None
     values: list[float] = []
     for handle in _nvml_handles or []:
@@ -136,13 +153,14 @@ def nvidia_nvml_telemetry() -> dict:
 
     best_handle = (_nvml_handles or [0])[0]
     best_util = -1.0
-    for handle in _nvml_handles or []:
-        util = _NvmlUtilization()
-        if _nvml_lib.nvmlDeviceGetUtilizationRates(
-            ctypes.c_void_p(handle), ctypes.byref(util)
-        ) == 0 and float(util.gpu) > best_util:
-            best_util = float(util.gpu)
-            best_handle = handle
+    if hasattr(_nvml_lib, "nvmlDeviceGetUtilizationRates"):
+        for handle in _nvml_handles or []:
+            util = _NvmlUtilization()
+            if _nvml_lib.nvmlDeviceGetUtilizationRates(
+                ctypes.c_void_p(handle), ctypes.byref(util)
+            ) == 0 and float(util.gpu) > best_util:
+                best_util = float(util.gpu)
+                best_handle = handle
 
     handle = ctypes.c_void_p(best_handle)
     snapshot = {
@@ -415,7 +433,7 @@ def _card_snapshot(card: dict) -> dict:
 
 
 def _cpu_hwmon_snapshot() -> dict:
-    for hwmon in glob.glob("/sys/class/hwmon/hwmon*"):
+    for hwmon in glob.glob(str(HWMON_ROOT / "hwmon*")):
         if read_text(os.path.join(hwmon, "name")) not in (
             "k10temp",
             "zenpower",
@@ -448,6 +466,51 @@ def _cpu_hwmon_snapshot() -> dict:
             "tccd2_c": values.get("Tccd2"),
         }
     return {}
+
+
+def _sensor_fans(text: str) -> dict:
+    fans: dict[str, float] = {}
+    extras: dict[str, float] = {}
+    for line in text.splitlines():
+        match = re.match(r"\s*([^:]+):\s*([0-9]+)\s*RPM\s*$", line)
+        if not match:
+            continue
+        label = match.group(1).strip().lower()
+        value = float(match.group(2))
+        if "gpu" in label:
+            fans.setdefault("gpu_rpm", value)
+        elif "cpu" in label or "fan1" in label:
+            fans.setdefault("cpu_rpm", value)
+        else:
+            extras[label] = value
+    if extras:
+        fans["other"] = extras
+    return fans
+
+
+def _fans_from_hwmon() -> dict:
+    fans: dict[str, float] = {}
+    extras: dict[str, float] = {}
+    for hwmon in glob.glob(str(HWMON_ROOT / "hwmon*")):
+        name = read_text(os.path.join(hwmon, "name"))
+        for sensor in glob.glob(os.path.join(hwmon, "fan*_input")):
+            value = to_number(read_text(sensor))
+            if value is None:
+                continue
+            label = read_text(sensor.replace("_input", "_label")).strip().lower()
+            if "gpu" in label:
+                fans.setdefault("gpu_rpm", value)
+            elif "cpu" in label:
+                fans.setdefault("cpu_rpm", value)
+            elif name == "amdgpu":
+                fans.setdefault("gpu_rpm", value)
+            elif name in CPU_FAN_DRIVERS:
+                fans.setdefault("cpu_rpm", value)
+            else:
+                extras[os.path.basename(os.path.dirname(sensor)) + ":" + os.path.basename(sensor)] = value
+    if extras:
+        fans["other"] = extras
+    return fans
 
 
 def _nvidia_smi_telemetry() -> dict:
@@ -569,10 +632,9 @@ def thermal_snapshot() -> dict:
             "tccd1_c": _sensor_value(r"Tccd1:\s+\+?([0-9.]+)\s*°C", text),
             "tccd2_c": _sensor_value(r"Tccd2:\s+\+?([0-9.]+)\s*°C", text),
         }
-        out["fans"] = {
-            "cpu_rpm": _sensor_value(r"cpu_fan:\s+([0-9]+)\s*RPM", text),
-            "gpu_rpm": _sensor_value(r"gpu_fan:\s+([0-9]+)\s*RPM", text),
-        }
+        fans = _sensor_fans(text)
+        if fans:
+            out["fans"] = fans
 
     cpu = out.get("cpu") or {}
     if not any(cpu.values()):
@@ -581,16 +643,7 @@ def thermal_snapshot() -> dict:
             out["cpu"] = fallback_cpu
 
     if "fans" not in out or not any((out.get("fans") or {}).values()):
-        fans: dict[str, float] = {}
-        for hwmon in glob.glob("/sys/class/hwmon/hwmon*"):
-            name = read_text(os.path.join(hwmon, "name"))
-            value = to_number(read_text(os.path.join(hwmon, "fan1_input")))
-            if value is None:
-                continue
-            if name == "amdgpu":
-                fans.setdefault("gpu_rpm", value)
-            elif name in ("asus", "nct6775", "it87", "thinkpad", "dell_smm"):
-                fans.setdefault("cpu_rpm", value)
+        fans = _fans_from_hwmon()
         if fans:
             out["fans"] = fans
 
