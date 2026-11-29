@@ -4,22 +4,15 @@
 
 from __future__ import annotations
 
-import importlib.util
 import io
 import json
 import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
-from importlib.machinery import SourceFileLoader
-from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parent.parent
-LOADER = SourceFileLoader("gaming_mode", str(ROOT / "bin" / "gaming-mode"))
-SPEC = importlib.util.spec_from_loader("gaming_mode", LOADER)
-gm = importlib.util.module_from_spec(SPEC)
-LOADER.exec_module(gm)
+from gaming_mode import config, hardware, lifecycle, paths, profiles, state, telemetry, util
 
 
 class LogicTests(unittest.TestCase):
@@ -43,29 +36,29 @@ class LogicTests(unittest.TestCase):
                 os.environ[key] = value
 
     def test_to_number(self) -> None:
-        self.assertEqual(gm.to_number("12.5"), 12.5)
-        self.assertIsNone(gm.to_number("N/A"))
-        self.assertIsNone(gm.to_number(""))
+        self.assertEqual(util.to_number("12.5"), 12.5)
+        self.assertIsNone(util.to_number("N/A"))
+        self.assertIsNone(util.to_number(""))
 
     def test_decode_throttle(self) -> None:
-        self.assertIn("SW thermal", gm.decode_throttle(0x20))
-        self.assertIn("HW thermal", gm.decode_throttle(0x40))
-        self.assertIn("board limit", gm.decode_throttle(0x200))
-        self.assertIn("reliability", gm.decode_throttle(0x400))
-        self.assertEqual(gm.decode_throttle(0x800), [])
+        self.assertIn("SW thermal", telemetry.decode_throttle(0x20))
+        self.assertIn("HW thermal", telemetry.decode_throttle(0x40))
+        self.assertIn("board limit", telemetry.decode_throttle(0x200))
+        self.assertIn("reliability", telemetry.decode_throttle(0x400))
+        self.assertEqual(telemetry.decode_throttle(0x800), [])
 
     def test_guard_decision(self) -> None:
-        config = {"cpu_pressure_max": 10, "gpu_busy_min": 50}
-        self.assertEqual(gm.guard_decision(0, 100, config), "cool")
-        self.assertEqual(gm.guard_decision(0, 10, config), "safe")
-        self.assertEqual(gm.guard_decision(20, 100, config), "safe")
-        self.assertEqual(gm.guard_decision(5, 40, config), "hold")
+        cfg = {"cpu_pressure_max": 10, "gpu_busy_min": 50}
+        self.assertEqual(profiles.guard_decision(0, 100, cfg), "cool")
+        self.assertEqual(profiles.guard_decision(0, 10, cfg), "safe")
+        self.assertEqual(profiles.guard_decision(20, 100, cfg), "safe")
+        self.assertEqual(profiles.guard_decision(5, 40, cfg), "hold")
 
     def test_config_defaults_and_clamps(self) -> None:
-        defaults = gm.load_config()
+        defaults = config.load_config()
         self.assertEqual(defaults["cool_max_pct"], 80)
         self.assertFalse(defaults["adaptive_cool"])
-        config_path = gm.config_file()
+        config_path = paths.config_file()
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text(
             json.dumps(
@@ -78,56 +71,72 @@ class LogicTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        config = gm.load_config()
-        self.assertEqual(config["cool_max_pct"], 95)
-        self.assertEqual(config["cpu_pressure_max"], 5)
-        self.assertEqual(config["gpu_busy_min"], 90)
-        self.assertTrue(config["adaptive_cool"])
+        loaded = config.load_config()
+        self.assertEqual(loaded["cool_max_pct"], 95)
+        self.assertEqual(loaded["cpu_pressure_max"], 5)
+        self.assertEqual(loaded["gpu_busy_min"], 90)
+        self.assertTrue(loaded["adaptive_cool"])
 
     def test_profiles_without_helper(self) -> None:
-        with mock.patch.object(gm, "helper_status", return_value="absent"):
-            self.assertEqual(gm.cpu_profiles(), [])
+        with mock.patch.object(hardware, "helper_status", return_value="absent"):
+            self.assertEqual(hardware.cpu_profiles(), [])
 
     def test_profiles_with_helper(self) -> None:
         with (
-            mock.patch.object(gm, "helper_status", return_value="installed"),
-            mock.patch.object(gm, "helper_cool_available", return_value=True),
-            mock.patch.object(gm, "cpu_max_freq", return_value=5000.0),
+            mock.patch.object(hardware, "helper_status", return_value="installed"),
+            mock.patch.object(hardware, "helper_cool_available", return_value=True),
+            mock.patch.object(hardware, "cpu_max_freq", return_value=5000.0),
             mock.patch.object(
-                gm,
+                hardware,
                 "available_governors",
                 return_value=["performance", "powersave"],
             ),
         ):
-            self.assertEqual(gm.cpu_profiles(), ["safe", "cool", "max"])
+            self.assertEqual(hardware.cpu_profiles(), ["safe", "cool", "max"])
 
     def test_cool_percentage_falls_back_without_helper_support(self) -> None:
         with (
-            mock.patch.object(gm, "profile_helper_available", return_value=True),
-            mock.patch.object(gm, "helper_cool_available", return_value=True),
-            mock.patch.object(gm, "helper_cool_pct_available", return_value=False),
-            mock.patch.object(gm, "set_cpu_profile", return_value=(True, "")) as setter,
+            mock.patch.object(profiles, "profile_helper_available", return_value=True),
+            mock.patch.object(profiles, "helper_cool_available", return_value=True),
+            mock.patch.object(profiles, "helper_cool_pct_available", return_value=False),
+            mock.patch.object(profiles, "set_cpu_profile", return_value=(True, "")) as setter,
         ):
-            ok, error, effective = gm.apply_cool_profile(85)
+            ok, error, effective = profiles.apply_cool_profile(85)
         self.assertTrue(ok)
         self.assertEqual(error, "")
         self.assertEqual(effective, 80)
         setter.assert_called_once_with("cool")
 
+    def test_schedule_auto_cool_uses_launcher(self) -> None:
+        with (
+            mock.patch.object(profiles, "cancel_auto_cool", lambda: None),
+            mock.patch.object(
+                profiles,
+                "run",
+                return_value=mock.Mock(returncode=0, stdout="", stderr=""),
+            ) as runner,
+        ):
+            ok, error = profiles.schedule_auto_cool(45)
+        self.assertTrue(ok)
+        self.assertEqual(error, "")
+        command = runner.call_args.args[0]
+        self.assertIn(str(paths.cli_path()), command)
+        self.assertTrue(str(paths.cli_path()) in command)
+
     def test_cool_percentage_uses_helper_support(self) -> None:
         with (
-            mock.patch.object(gm, "profile_helper_available", return_value=True),
-            mock.patch.object(gm, "helper_cool_available", return_value=True),
-            mock.patch.object(gm, "helper_cool_pct_available", return_value=True),
-            mock.patch.object(gm, "set_cpu_profile", return_value=(True, "")) as setter,
+            mock.patch.object(profiles, "profile_helper_available", return_value=True),
+            mock.patch.object(profiles, "helper_cool_available", return_value=True),
+            mock.patch.object(profiles, "helper_cool_pct_available", return_value=True),
+            mock.patch.object(profiles, "set_cpu_profile", return_value=(True, "")) as setter,
         ):
-            ok, _, effective = gm.apply_cool_profile(85)
+            ok, _, effective = profiles.apply_cool_profile(85)
         self.assertTrue(ok)
         self.assertEqual(effective, 85)
         setter.assert_called_once_with("cool85")
 
     def _active_state(self, profile: str) -> None:
-        gm.save_state(
+        state.save_state(
             {
                 "active": True,
                 "reasons": ["manual"],
@@ -139,50 +148,77 @@ class LogicTests(unittest.TestCase):
     def test_automatic_safe_restore_from_cool(self) -> None:
         self._active_state("cool")
         with (
-            mock.patch.object(gm, "set_cpu_profile", return_value=(True, "")) as setter,
-            mock.patch.object(gm, "governor", return_value="powersave"),
-            mock.patch.object(gm, "epp", return_value="balance_performance"),
-            mock.patch.object(gm, "helper_status", return_value="installed"),
-            mock.patch.object(gm, "epp_supported", return_value=True),
-            mock.patch.object(gm, "ipc_refresh", lambda: None),
+            mock.patch.object(lifecycle, "set_cpu_profile", return_value=(True, "")) as setter,
+            mock.patch.object(lifecycle, "governor", return_value="powersave"),
+            mock.patch.object(lifecycle, "epp", return_value="balance_performance"),
+            mock.patch.object(lifecycle, "helper_status", return_value="installed"),
+            mock.patch.object(lifecycle, "epp_supported", return_value=True),
+            mock.patch.object(lifecycle, "ipc_refresh", lambda: None),
         ):
             with redirect_stdout(io.StringIO()):
-                rc = gm._set_cpu_profile("auto", False, automatic=True)
+                rc = lifecycle._set_cpu_profile("auto", False, automatic=True)
         self.assertEqual(rc, 0)
         setter.assert_called_once_with("safe")
-        self.assertEqual(gm.load_state()["cpu_profile"], "auto")
+        self.assertEqual(state.load_state()["cpu_profile"], "auto")
 
     def test_automatic_cool_from_safe(self) -> None:
         self._active_state("auto")
         with (
             mock.patch.object(
-                gm,
+                lifecycle,
                 "apply_cool_profile",
                 return_value=(True, "", 80),
             ) as apply,
-            mock.patch.object(gm, "governor", return_value="powersave"),
-            mock.patch.object(gm, "epp", return_value="power"),
-            mock.patch.object(gm, "helper_status", return_value="installed"),
-            mock.patch.object(gm, "epp_supported", return_value=True),
-            mock.patch.object(gm, "ipc_refresh", lambda: None),
+            mock.patch.object(lifecycle, "governor", return_value="powersave"),
+            mock.patch.object(lifecycle, "epp", return_value="power"),
+            mock.patch.object(lifecycle, "helper_status", return_value="installed"),
+            mock.patch.object(lifecycle, "epp_supported", return_value=True),
+            mock.patch.object(lifecycle, "ipc_refresh", lambda: None),
         ):
             with redirect_stdout(io.StringIO()):
-                rc = gm._set_cpu_profile("cool", False, automatic=True)
+                rc = lifecycle._set_cpu_profile("cool", False, automatic=True)
         self.assertEqual(rc, 0)
         apply.assert_called_once_with(80)
-        self.assertEqual(gm.load_state()["cpu_profile"], "cool")
+        self.assertEqual(state.load_state()["cpu_profile"], "cool")
+
+    def test_ppd_only_deactivation(self) -> None:
+        state.save_state(
+            {
+                "active": True,
+                "reasons": ["manual"],
+                "ppd": "performance",
+                "baseline": "balanced",
+                "cpu_profile": "auto",
+            }
+        )
+        with (
+            mock.patch.object(lifecycle, "ppd_get", return_value="performance"),
+            mock.patch.object(lifecycle, "ppd_set", return_value=True) as ppd_set,
+            mock.patch.object(lifecycle, "helper_available", return_value=False),
+            mock.patch.object(lifecycle, "governor", return_value="powersave"),
+            mock.patch.object(lifecycle, "epp", return_value="balance_power"),
+            mock.patch.object(lifecycle, "helper_status", return_value="absent"),
+            mock.patch.object(lifecycle, "on_battery", return_value=False),
+            mock.patch.object(lifecycle, "cancel_auto_cool", lambda: None),
+            mock.patch.object(lifecycle, "stop_guard", lambda: None),
+            mock.patch.object(lifecycle, "ipc_refresh", lambda: None),
+        ):
+            rc = lifecycle._deactivate(True, None, quiet=True)
+        self.assertEqual(rc, 0)
+        ppd_set.assert_called_once_with("balanced")
+        self.assertFalse(state.load_state()["active"])
 
     def test_automatic_does_not_override_max(self) -> None:
         self._active_state("max")
         with (
-            mock.patch.object(gm, "apply_cool_profile") as apply,
-            mock.patch.object(gm, "set_cpu_profile") as setter,
+            mock.patch.object(lifecycle, "apply_cool_profile") as apply,
+            mock.patch.object(lifecycle, "set_cpu_profile") as setter,
         ):
-            rc = gm._set_cpu_profile("cool", False, automatic=True)
+            rc = lifecycle._set_cpu_profile("cool", False, automatic=True)
         self.assertEqual(rc, 0)
         apply.assert_not_called()
         setter.assert_not_called()
-        self.assertEqual(gm.load_state()["cpu_profile"], "max")
+        self.assertEqual(state.load_state()["cpu_profile"], "max")
 
 
 if __name__ == "__main__":

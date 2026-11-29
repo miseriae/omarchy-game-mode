@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: MIT
+from __future__ import annotations
+import argparse
+import json
+import os
+import sys
+from .constants import APP, CPU_PROFILES, VERSION
+from .doctor import cmd_doctor
+from .guard import cmd_guard
+from .lifecycle import (
+    _activate,
+    _deactivate,
+    _set_cpu_profile,
+    cmd_config,
+    cmd_recover,
+)
+from .paths import plugin_root
+from .state import load_state
+from .status import format_status, status_payload
+from .util import log
+
+def cmd_on(args: argparse.Namespace) -> int:
+    return _activate(args.reason, args.allow_battery)
+
+
+def cmd_off(args: argparse.Namespace) -> int:
+    return _deactivate(args.force, args.reason)
+
+
+def cmd_toggle(args: argparse.Namespace) -> int:
+    state = load_state()
+    if state["active"] and args.reason in state["reasons"]:
+        return _deactivate(False, args.reason)
+    return _activate(args.reason, args.allow_battery)
+
+
+def cmd_cpu(args: argparse.Namespace) -> int:
+    return _set_cpu_profile(
+        args.mode, args.allow_battery, getattr(args, "automatic", False)
+    )
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    payload = status_payload(thermal=args.thermal)
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        print(format_status(payload))
+    return 0
+
+
+def _run_sudo_script(script_name: str) -> int:
+    script = plugin_root() / "helper" / script_name
+    if not script.is_file():
+        print(f"Helper script not found: {script}", file=sys.stderr)
+        return 1
+    if not sys.stdout.isatty():
+        print(
+            f"Run this in a terminal: sudo bash {script}",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        os.execvp("sudo", ["sudo", "bash", str(script)])
+    except OSError as exc:
+        print(f"Could not run sudo: {exc}", file=sys.stderr)
+        return 1
+
+
+def cmd_install_helper(args: argparse.Namespace) -> int:
+    return _run_sudo_script("install.sh")
+
+
+def cmd_uninstall_helper(args: argparse.Namespace) -> int:
+    return _run_sudo_script("uninstall.sh")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=APP,
+        description="Session-scoped game mode for Omarchy laptops and desktops.",
+    )
+    parser.add_argument("--version", action="version", version=f"{APP} {VERSION}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    on = sub.add_parser("on", help="enable game mode")
+    on.add_argument(
+        "--reason",
+        choices=("manual", "gamemode"),
+        default="manual",
+        help="who requested game mode (default: manual)",
+    )
+    on.add_argument(
+        "--allow-battery",
+        action="store_true",
+        help="allow manual game mode on battery",
+    )
+    on.set_defaults(func=cmd_on)
+
+    off = sub.add_parser("off", help="disable game mode")
+    off.add_argument(
+        "--reason",
+        choices=("manual", "gamemode"),
+        default=None,
+        help="remove only this reason",
+    )
+    off.add_argument("--force", action="store_true", help="remove every reason")
+    off.set_defaults(func=cmd_off)
+
+    toggle = sub.add_parser("toggle", help="toggle the manual reason")
+    toggle.add_argument(
+        "--reason",
+        choices=("manual", "gamemode"),
+        default="manual",
+    )
+    toggle.add_argument("--allow-battery", action="store_true")
+    toggle.set_defaults(func=cmd_toggle)
+
+    cpu = sub.add_parser("cpu", help="set the session CPU profile (auto, cool, max)")
+    cpu.add_argument("mode", choices=CPU_PROFILES)
+    cpu.add_argument("--allow-battery", action="store_true")
+    cpu.add_argument("--automatic", action="store_true", help=argparse.SUPPRESS)
+    cpu.set_defaults(func=cmd_cpu)
+
+    status = sub.add_parser("status", help="show the current state")
+    status.add_argument("--json", action="store_true", help="JSON output")
+    status.add_argument("--thermal", action="store_true", help="include live GPU/CPU data")
+    status.set_defaults(func=cmd_status)
+
+    config = sub.add_parser("config", help="show or set persistent defaults")
+    config.add_argument("action", choices=("show", "set"))
+    config.add_argument("key", nargs="?")
+    config.add_argument("value", nargs="?")
+    config.set_defaults(func=cmd_config)
+
+    doctor = sub.add_parser("doctor", help="check helper, profiles, GameMode, and telemetry")
+    doctor.add_argument("--json", action="store_true", help="also print a JSON summary")
+    doctor.set_defaults(func=cmd_doctor)
+
+    guard = sub.add_parser("guard", help="run the adaptive COOL guard (internal)")
+    guard.set_defaults(func=cmd_guard)
+
+    recover = sub.add_parser("recover", help="clear a stale active state")
+    recover.set_defaults(func=cmd_recover)
+
+    install = sub.add_parser("install-helper", help="install the narrow systemd/polkit helper")
+    install.set_defaults(func=cmd_install_helper)
+
+    uninstall = sub.add_parser("uninstall-helper", help="remove the helper")
+    uninstall.set_defaults(func=cmd_uninstall_helper)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.func(args))
+    except KeyboardInterrupt:
+        return 130
+    except Exception as exc:  # noqa: BLE001 - CLI boundary
+        log().exception("unhandled error: %s", exc)
+        print(f"{APP}: {exc}", file=sys.stderr)
+        return 1

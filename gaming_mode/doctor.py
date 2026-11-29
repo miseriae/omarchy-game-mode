@@ -1,0 +1,524 @@
+# SPDX-License-Identifier: MIT
+from __future__ import annotations
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+from .config import load_config
+from .constants import COOL_MAX_PCT, HELPER_PROFILE_UNIT, HELPER_RULE, VERSION
+from .hardware import (
+    cpu_capabilities,
+    gpu_capabilities,
+    helper_capabilities,
+    helper_cool_available,
+    helper_cool_pct_available,
+    helper_status,
+)
+from .paths import config_file
+from .profiles import auto_cool_active, guard_active
+from .status import _fmt, status_payload
+from .telemetry import hypr_monitors
+from .util import read_text, run
+
+def omarchy_agents_info(
+    shell_path: Path | None = None, manifest_path: Path | None = None
+) -> dict:
+    """Return Omarchy Agents widget provider/refresh state, when present."""
+    shell_path = shell_path or (Path.home() / ".config/omarchy/shell.json")
+    manifest_path = manifest_path or Path(
+        "/usr/share/omarchy/shell/plugins/agents/manifest.json"
+    )
+    try:
+        shell = json.loads(shell_path.read_text(encoding="utf-8"))
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"present": False}
+
+    entry = None
+    for section in shell.get("bar", {}).get("layout", {}).values():
+        if not isinstance(section, list):
+            continue
+        for item in section:
+            if isinstance(item, dict) and item.get("id") == "omarchy.agents":
+                entry = item
+                break
+        if entry:
+            break
+    if not entry:
+        return {"present": False}
+
+    defaults = (
+        manifest.get("barWidget", {}).get("defaults", {}).get("providers", {})
+    )
+    settings = entry.get("providers") if isinstance(entry.get("providers"), dict) else {}
+    enabled = 0
+    for provider in set(defaults) | set(settings):
+        configured = settings.get(provider)
+        if not isinstance(configured, dict) or configured.get("enabled") is not False:
+            enabled += 1
+    try:
+        refresh = int(entry.get("refreshIntervalSec", 900))
+    except (TypeError, ValueError):
+        refresh = 900
+    return {
+        "present": True,
+        "enabled": enabled,
+        "refresh": max(30, min(3600, refresh)),
+    }
+
+
+def ppd_actions() -> dict[str, bool]:
+    proc = run(["powerprofilesctl", "list-actions"], 2.0)
+    actions: dict[str, bool] = {}
+    if proc.returncode != 0:
+        return actions
+    current = ""
+    for line in proc.stdout.splitlines():
+        match = re.match(r"^Name:\s*(\S+)\s*$", line)
+        if match:
+            current = match.group(1)
+            actions.setdefault(current, False)
+            continue
+        match = re.match(r"^Enabled:\s*(True|False)\s*$", line, re.I)
+        if match and current:
+            actions[current] = match.group(1).lower() == "true"
+    return actions
+
+
+def shader_cache_paths() -> list[Path]:
+    home = Path.home()
+    candidates = [
+        home / ".steam/steam/steamapps/shadercache",
+        home / ".local/share/Steam/steamapps/shadercache",
+        home / ".cache/nvidia/GLCache",
+    ]
+    for pattern in (
+        "Games/*/vkd3d-proton.cache",
+        "Games/*/*/vkd3d-proton.cache",
+        "Games/*/*/*/vkd3d-proton.cache",
+    ):
+        candidates.extend(home.glob(pattern))
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for path in candidates:
+        if not path.exists():
+            continue
+        key = str(path.resolve())
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+    return unique
+
+
+def _doctor_line(lines: list[str], level: str, message: str) -> None:
+    lines.append(f"[{level.upper()}] {message}")
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    lines: list[str] = []
+    fails = 0
+    config = load_config()
+    _doctor_line(lines, "ok", f"gaming-mode {VERSION}")
+    _doctor_line(
+        lines,
+        "ok",
+        "config: default=%s auto_cool=%ss adaptive=%s cool_cap=%s%% (%s)"
+        % (
+            config["default_cpu_profile"],
+            config["auto_cool_delay_s"],
+            "on" if config["adaptive_cool"] else "off",
+            config["cool_max_pct"],
+            config_file(),
+        ),
+    )
+
+    helper = helper_status()
+    if helper == "installed":
+        caps = helper_capabilities()
+        detail = "CPU helper installed (v%s" % (caps.get("version") or "?")
+        if helper_cool_available():
+            detail += "; safe/cool/max"
+            detail += "; COOL percentage)" if helper_cool_pct_available() else "; COOL fixed at 80%)"
+        else:
+            detail += "; safe/max; COOL unavailable)"
+        _doctor_line(lines, "ok", detail)
+        if config["default_cpu_profile"] == "cool" and not helper_cool_available():
+            _doctor_line(
+                lines,
+                "warn",
+                "default profile is COOL but the installed helper cannot apply it",
+            )
+            fails += 1
+        if (
+            config["cool_max_pct"] != COOL_MAX_PCT
+            and not helper_cool_pct_available()
+        ):
+            _doctor_line(
+                lines,
+                "warn",
+                "configured COOL cap %s%% needs a 0.6.0 helper; 80%% will be applied"
+                % config["cool_max_pct"],
+            )
+    elif helper == "legacy":
+        _doctor_line(
+            lines,
+            "warn",
+            "legacy CPU helper; reinstall with install-helper for EPP/COOL",
+        )
+    else:
+        _doctor_line(
+            lines,
+            "warn",
+            "CPU helper is not installed; PPD performance still works, "
+            "but safe/COOL/MAX CPU profiles are unavailable",
+        )
+
+    if helper == "installed" and not HELPER_PROFILE_UNIT.is_file():
+        _doctor_line(lines, "warn", "CPU profile systemd unit is missing")
+        fails += 1
+    if not HELPER_RULE.is_file():
+        _doctor_line(
+            lines,
+            "warn",
+            "polkit rule is root-only/not visible to the user; cannot verify. "
+            "Reinstall the helper if privileged profile starts fail.",
+        )
+
+    payload = status_payload(thermal=True)
+    active = bool(payload.get("active"))
+    capabilities = payload.get("capabilities") or {}
+    cpu_caps = capabilities.get("cpu") or cpu_capabilities()
+    gpu_caps = capabilities.get("gpu") or gpu_capabilities()
+    tools = capabilities.get("tools") or {}
+    profiles = payload.get("cpu_profiles") or cpu_caps.get("profiles") or []
+
+    _doctor_line(
+        lines,
+        "ok",
+        "CPU: %s %s; EPP %s; profiles %s"
+        % (
+            cpu_caps.get("vendor") or "?",
+            cpu_caps.get("driver") or "?",
+            cpu_caps.get("epp") or "n/a",
+            ", ".join(profiles) or "none",
+        ),
+    )
+    if not cpu_caps.get("epp_supported"):
+        _doctor_line(
+            lines,
+            "ok",
+            "EPP is not exposed; governor and max-frequency controls only",
+        )
+    if not profiles:
+        _doctor_line(
+            lines,
+            "warn",
+            "no managed CPU profiles are available on this system; "
+            "game mode will still switch PPD",
+        )
+
+    if tools.get("gamemode"):
+        gamemode = run(["gamemoded", "-s"], 2.0).stdout.strip() or "unknown"
+        _doctor_line(lines, "ok", f"GameMode daemon: {gamemode}")
+    else:
+        gamemode = "not installed"
+        _doctor_line(
+            lines,
+            "ok",
+            "GameMode daemon: not installed (manual toggle and keybind still work)",
+        )
+
+    gamemode_ini = Path(os.path.expanduser("~/.config/gamemode.ini"))
+    if gamemode_ini.is_file():
+        text = read_text(gamemode_ini)
+        if re.search(r"^\s*(desiredgov|defaultgov)\s*=", text, re.M):
+            _doctor_line(
+                lines,
+                "warn",
+                "gamemode.ini sets desiredgov/defaultgov; GameMode's cpugovctl is not authorized. "
+                "The gaming-mode helper already sets the governor; remove those keys to reduce daemon errors.",
+            )
+        if "gaming-mode" not in text or "[custom]" not in text:
+            _doctor_line(
+                lines,
+                "warn",
+                "gamemode.ini custom start/end hooks are missing; re-run install-user.sh",
+            )
+    elif tools.get("gamemode"):
+        _doctor_line(lines, "warn", "~/.config/gamemode.ini is missing")
+
+    actions = ppd_actions()
+    if "amdgpu_panel_power" in actions:
+        _doctor_line(
+            lines,
+            "ok",
+            "PPD panel power savings available (%s)"
+            % ("enabled" if actions["amdgpu_panel_power"] else "disabled"),
+        )
+    elif actions:
+        _doctor_line(lines, "ok", "PPD actions available; no AMD panel power action")
+
+    if tools.get("sched_ext"):
+        sched_state = read_text("/sys/kernel/sched_ext/state") or "?"
+        _doctor_line(
+            lines,
+            "ok",
+            "sched_ext present (state %s); %s"
+            % (
+                sched_state,
+                "scx_lavd installed" if tools.get("scx_lavd") else "scx_lavd not installed (optional)",
+            ),
+        )
+    else:
+        _doctor_line(lines, "ok", "sched_ext not exposed (optional)")
+
+    agents = omarchy_agents_info()
+    if agents.get("present"):
+        if agents["enabled"] > 4 and agents["refresh"] <= 900:
+            _doctor_line(
+                lines,
+                "warn",
+                "Omarchy Agents refresh uses %s providers every %ss; "
+                "the 4.5 refresh burst can cause game frame hitches. "
+                "Disable unused providers or raise refreshIntervalSec."
+                % (agents["enabled"], agents["refresh"]),
+            )
+        else:
+            _doctor_line(
+                lines,
+                "ok",
+                "Omarchy Agents limited to %s providers every %ss"
+                % (agents["enabled"], agents["refresh"]),
+            )
+
+    caches = shader_cache_paths()
+    if caches:
+        _doctor_line(
+            lines,
+            "ok",
+            "shader caches present: " + ", ".join(str(path) for path in caches),
+        )
+    else:
+        _doctor_line(lines, "ok", "no known shader cache directories (optional)")
+
+    monitors = hypr_monitors()
+    vrr_monitors = [str(monitor.get("name", "?")) for monitor in monitors if monitor.get("vrr")]
+    if "nvidia" in (gpu_caps.get("vendors") or []) and len(monitors) > 1 and vrr_monitors:
+        _doctor_line(
+            lines,
+            "warn",
+            "VRR is active on %s with multiple monitors; NVIDIA multi-monitor VRR "
+            "can stutter. Test per-monitor VRR if needed." % ", ".join(vrr_monitors),
+        )
+
+    if not payload.get("ppd_available"):
+        _doctor_line(
+            lines,
+            "ok",
+            "PPD unavailable (optional); CPU profiles can still operate",
+        )
+
+    if active:
+        expected_governor = (
+            "performance" if payload.get("cpu_profile") == "max" else "powersave"
+        )
+        if payload.get("governor_ok") is False:
+            _doctor_line(
+                lines,
+                "fail",
+                "governor is %s, expected %s"
+                % (payload.get("governor") or "unknown", expected_governor),
+            )
+            fails += 1
+        else:
+            _doctor_line(lines, "ok", "governor %s" % expected_governor)
+
+        if not payload.get("epp_supported"):
+            _doctor_line(lines, "ok", "EPP not exposed; no EPP check")
+        elif payload.get("epp_ok") is False:
+            _doctor_line(
+                lines,
+                "warn",
+                "EPP is %s for profile %s; expected %s"
+                % (
+                    payload.get("epp") or "unknown",
+                    payload.get("cpu_profile") or "unknown",
+                    (
+                        "performance"
+                        if payload.get("cpu_profile") == "max"
+                        else "power"
+                        if payload.get("cpu_profile") == "cool"
+                        else "balance_performance"
+                    ),
+                ),
+            )
+        else:
+            _doctor_line(lines, "ok", "EPP %s" % (payload.get("epp") or "n/a"))
+        if payload.get("cpu_profile") == "cool" and payload.get("cool_ok") is False:
+            _doctor_line(
+                lines,
+                "fail",
+                "COOL %s%% max-frequency cap is not applied"
+                % (payload.get("cool_max_pct") or config["cool_max_pct"]),
+            )
+            fails += 1
+
+        if not payload.get("ppd_available"):
+            pass
+        elif payload.get("ppd_ok") is False:
+            _doctor_line(
+                lines,
+                "warn",
+                "PPD is %s, state expected %s"
+                % (payload.get("ppd") or "unknown", payload.get("ppd_set") or "unknown"),
+            )
+        else:
+            _doctor_line(lines, "ok", "PPD %s" % (payload.get("ppd") or "unknown"))
+
+        if config["adaptive_cool"]:
+            if guard_active():
+                _doctor_line(lines, "ok", "adaptive COOL guard is running")
+            elif payload.get("cpu_profile") in ("auto", "cool"):
+                _doctor_line(
+                    lines,
+                    "warn",
+                    "adaptive COOL is enabled but the guard service is not running",
+                )
+        else:
+            timer_active = auto_cool_active()
+            delay = config["auto_cool_delay_s"]
+            if delay > 0 and payload.get("cpu_profile") == "auto":
+                if timer_active:
+                    _doctor_line(lines, "ok", f"automatic COOL pending in {delay}s")
+                else:
+                    _doctor_line(
+                        lines,
+                        "warn",
+                        f"auto COOL is configured for {delay}s but no timer is active",
+                    )
+    else:
+        _doctor_line(lines, "ok", "game mode is off; no active CPU profile")
+
+    game_window = payload.get("window")
+    if (
+        active
+        and tools.get("gamemode")
+        and game_window is None
+        and "inactive" in gamemode
+    ):
+        _doctor_line(
+            lines,
+            "warn",
+            "state is active but GameMode is inactive and no fullscreen window is active; "
+            "run `gaming-mode recover` if this is stale",
+        )
+
+    if tools.get("gamemode"):
+        gm_log = run(
+            ["journalctl", "--user", "-u", "gamemoded", "--since", "-30 min", "--no-pager", "-o", "cat"],
+            3.0,
+        )
+        if gm_log.returncode == 0:
+            text = gm_log.stdout
+            if "Not authorized" in text:
+                _doctor_line(
+                    lines,
+                    "warn",
+                    "gamemoded log has 'Not authorized' cpugovctl/split-lock attempts; the gaming-mode helper covers the governor",
+                )
+            if "libgamemode" in text or "gamemodeauto" in text:
+                _doctor_line(
+                    lines,
+                    "warn",
+                    "gamemoded log has a gamemodeauto/libgamemode preload error; "
+                    "the daemon and custom hooks still work. See README troubleshooting.",
+                )
+
+    gpu = payload.get("gpu")
+    if gpu:
+        throttle = ", ".join(gpu.get("throttle") or []) or "none"
+        raw = str(gpu.get("throttle_hex") or "")
+        if throttle == "none" and raw and raw not in ("0x0", "0x0000000000000000"):
+            throttle = "raw " + raw
+        level = "warn" if "thermal" in throttle.lower() else "ok"
+        _doctor_line(
+            lines,
+            level,
+            "GPU (%s): %s%%, %s C, %s W, %s MHz, throttle=%s"
+            % (
+                gpu.get("vendor") or "?",
+                _fmt(gpu.get("util_percent")),
+                _fmt(gpu.get("temp_c")),
+                _fmt(gpu.get("power_w")),
+                _fmt(gpu.get("clock_mhz")),
+                throttle,
+            ),
+        )
+    else:
+        _doctor_line(
+            lines,
+            "warn",
+            "GPU telemetry unavailable (optional; install nvidia-smi or use amdgpu hwmon)",
+        )
+
+    cpu = payload.get("cpu") or {}
+    cpu_temp = cpu.get("tctl_c")
+    cpu_label = "Tctl"
+    if cpu_temp is None:
+        cpu_temp = cpu.get("package_c")
+        cpu_label = "package"
+    if cpu_temp is not None:
+        _doctor_line(
+            lines,
+            "ok",
+            "CPU telemetry available (%s %s C)" % (cpu_label, _fmt(cpu_temp)),
+        )
+    else:
+        _doctor_line(lines, "warn", "CPU telemetry unavailable (optional: lm_sensors)")
+    if payload.get("fans") and any((payload.get("fans") or {}).values()):
+        _doctor_line(lines, "ok", "fan telemetry available")
+    else:
+        _doctor_line(lines, "ok", "fan telemetry unavailable (optional)")
+
+    _doctor_line(
+        lines,
+        "ok",
+        "optional tools: gamemode=%s asusctl=%s supergfxctl=%s mangohud=%s"
+        % (
+            "yes" if tools.get("gamemode") else "no",
+            "yes" if gpu_caps.get("asusctl") else "no",
+            "yes" if gpu_caps.get("supergfxctl") else "no",
+            "yes" if tools.get("mangohud") else "no",
+        ),
+    )
+    if gpu_caps.get("asusctl") or gpu_caps.get("supergfxctl"):
+        _doctor_line(
+            lines,
+            "ok",
+            "ASUS tools detected; MUX and fan curves remain manual/optional",
+        )
+
+    print("\n".join(lines))
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "ok": fails == 0,
+                    "version": VERSION,
+                    "checks": lines,
+                    "config": config,
+                    "capabilities": capabilities,
+                    "ppd_actions": actions,
+                    "monitors": monitors,
+                    "state": {
+                        "active": active,
+                        "reasons": payload.get("reasons", []),
+                        "cpu_profile": payload.get("cpu_profile"),
+                    },
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    return 1 if fails else 0

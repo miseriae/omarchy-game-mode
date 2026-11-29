@@ -117,7 +117,18 @@ manifest.json                     Omarchy plugin manifest
 BarWidget.qml                     bar icon + panel host
 Panel.qml                         status panel
 i18n/en.json                      translatable UI strings
-bin/gaming-mode                   user-level CLI/service
+bin/gaming-mode                   thin executable launcher
+gaming_mode/
+  cli.py                          argparse and command entry points
+  lifecycle.py                    activation/deactivation/config
+  guard.py                        adaptive COOL service loop
+  status.py                       status payload and text formatting
+  doctor.py                       capability and health checks
+  hardware.py                     CPU/PPD/GPU/helper detection
+  telemetry.py                    hwmon/NVML/thermal/window reads
+  profiles.py                     CPU profiles and auto-COOL helpers
+  config.py, state.py             persistent config/state
+  paths.py, constants.py, util.py shared foundations
 install-user.sh                   links the CLI, writes config, installs the
                                   login recovery and adaptive-guard user units
 gamemode.ini.in                   portable GameMode config template
@@ -517,7 +528,7 @@ and a recovery plan.
 ## Marketplace metadata
 
 - Plugin ID: `io.github.miseriae.game-mode`
-- Version: `0.7.0`
+- Version: `0.7.1`
 - Category: `System`
 - Tags: `bar`, `games`, `power-management`
 - Preview: `preview.png`

@@ -2,6 +2,15 @@
 
 <!-- SPDX-License-Identifier: MIT -->
 
+## 0.7.1 — 2026-11-29
+
+- Refactored the monolithic 3,000-line CLI into the `gaming_mode/` package.
+  `bin/gaming-mode` is now a thin launcher, while lifecycle, telemetry,
+  hardware, profiles, guard, status, doctor, and configuration live in focused
+  modules.
+- Preserved the CLI, systemd units, helper interfaces, status/doctor output,
+  and mock-based hardware tests. No hardware behavior changed.
+
 ## 0.7.0 — 2026-11-29
 
 - Made PPD optional. Game Mode now activates with PPD, with the CPU helper, or

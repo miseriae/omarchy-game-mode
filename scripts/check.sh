@@ -19,15 +19,17 @@ import pathlib
 import re
 
 root = pathlib.Path.cwd()
-source = (root / "bin/gaming-mode").read_text(encoding="utf-8")
-compile(source, "bin/gaming-mode", "exec")
-match = re.search(r'^VERSION = "([^"]+)"$', source, re.M)
+compile((root / "bin/gaming-mode").read_text(encoding="utf-8"), "bin/gaming-mode", "exec")
+for source in sorted((root / "gaming_mode").glob("*.py")):
+    compile(source.read_text(encoding="utf-8"), str(source), "exec")
+init = (root / "gaming_mode/__init__.py").read_text(encoding="utf-8")
+match = re.search(r'^VERSION = "([^"]+)"$', init, re.M)
 manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
 if not match:
-    raise SystemExit("VERSION not found in bin/gaming-mode")
+    raise SystemExit("VERSION not found in gaming_mode/__init__.py")
 if match.group(1) != manifest["version"]:
     raise SystemExit(
-        "version mismatch: bin/gaming-mode=%s manifest=%s"
+        "version mismatch: gaming_mode=%s manifest=%s"
         % (match.group(1), manifest["version"])
     )
 print("ok   python syntax and version %s" % match.group(1))
@@ -44,6 +46,10 @@ if [[ -x helper/set-cpu-profile ]]; then
   ok "helper capability JSON"
 fi
 
+./bin/gaming-mode --version >/dev/null
+./bin/gaming-mode --help >/dev/null
+ok "launcher smoke test"
+
 python3 -m unittest discover -s tests -v
 ok "unit tests"
 
@@ -55,7 +61,7 @@ for file in install-user.sh helper/*.sh helper/set-cpu-profile helper/set-govern
 done
 ok "shell syntax"
 
-for file in bin/gaming-mode BarWidget.qml Panel.qml install-user.sh helper/*.sh helper/set-cpu-profile helper/set-governor scripts/*.sh tests/*.py; do
+for file in bin/gaming-mode gaming_mode/*.py BarWidget.qml Panel.qml install-user.sh helper/*.sh helper/set-cpu-profile helper/set-governor scripts/*.sh tests/*.py; do
   if ! grep -q "SPDX-License-Identifier: MIT" "$file"; then
     bad "missing SPDX MIT header: $file"
   fi
