@@ -620,6 +620,10 @@ def thermal_snapshot() -> dict:
             )
             if any(snapshot.get("role") == "discrete" for snapshot in card_snapshots):
                 out["discrete_gpu_unavailable"] = True
+    if "gpu" not in out and any(
+        snapshot.get("role") == "discrete" for snapshot in card_snapshots
+    ):
+        out["discrete_gpu_unavailable"] = True
 
     out["gpus"] = card_snapshots
 

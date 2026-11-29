@@ -666,6 +666,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 payload.get("gpu_source") or "auto",
             ),
         )
+        source = payload.get("gpu_source") or "auto"
+        if source in ("nvidia", "amd", "intel") and not any(
+            card.get("vendor") == source for card in gpu_cards
+        ):
+            _doctor_line(
+                lines,
+                "warn",
+                "gpu_source is %s but no %s GPU was detected" % (source, source),
+            )
         if payload.get("discrete_gpu_unavailable"):
             _doctor_line(
                 lines,
