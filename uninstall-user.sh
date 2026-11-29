@@ -101,4 +101,4 @@ else
 fi
 
 echo "The root CPU helper was not touched. Remove it with:"
-echo "  gaming-mode uninstall-helper"
+echo "  $cli uninstall-helper"

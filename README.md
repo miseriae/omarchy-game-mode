@@ -319,8 +319,9 @@ vendor/driver/profiles, EPP availability, PPD (optional), governor/EPP/max-frequ
 GameMode daemon (optional), stale state, auto-COOL/guard state, malformed
 config/state JSON, the CLI link and user units, `gamemode.ini` hook paths, the
 `gamemodeauto` preload, GPU/CPU telemetry, shader caches, PPD actions, Hyprland
-VRR, and the Omarchy Agents refresh burst. It returns status 1 only for a broken
-configured profile, not for optional tools that are absent.
+VRR, and the Omarchy Agents refresh burst. It returns status 1 for a broken
+configured state (profiles, hooks, or config/state JSON), not for optional tools
+that are absent.
 
 ### 5. Confirm the bar widget
 
