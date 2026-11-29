@@ -41,6 +41,23 @@ for file in i18n/*.json; do
 done
 ok "manifest and i18n JSON are valid"
 
+python3 - <<'PY'
+import json
+import pathlib
+import re
+
+root = pathlib.Path.cwd()
+keys = set(json.loads((root / "i18n/en.json").read_text(encoding="utf-8")))
+used = set()
+for name in ("BarWidget.qml", "Panel.qml"):
+    text = (root / name).read_text(encoding="utf-8")
+    used.update(re.findall(r'strings\.t\("([^"]+)"\)', text))
+missing = sorted(used - keys)
+if missing:
+    raise SystemExit("i18n keys missing from i18n/en.json: " + ", ".join(missing))
+print("ok   i18n keys cover QML strings")
+PY
+
 if [[ -x helper/set-cpu-profile ]]; then
   helper/set-cpu-profile --capabilities | python3 -m json.tool >/dev/null
   ok "helper capability JSON"
@@ -53,7 +70,7 @@ ok "launcher smoke test"
 python3 -m unittest discover -s tests -v
 ok "unit tests"
 
-for file in install-user.sh helper/*.sh helper/set-cpu-profile helper/set-governor scripts/*.sh; do
+for file in install-user.sh uninstall-user.sh helper/*.sh helper/set-cpu-profile helper/set-governor scripts/*.sh; do
   if [[ ! -e $file ]]; then
     continue
   fi
@@ -61,7 +78,7 @@ for file in install-user.sh helper/*.sh helper/set-cpu-profile helper/set-govern
 done
 ok "shell syntax"
 
-for file in bin/gaming-mode gaming_mode/*.py BarWidget.qml Panel.qml install-user.sh helper/*.sh helper/set-cpu-profile helper/set-governor scripts/*.sh tests/*.py; do
+for file in bin/gaming-mode gaming_mode/*.py BarWidget.qml Panel.qml install-user.sh uninstall-user.sh helper/*.sh helper/set-cpu-profile helper/set-governor scripts/*.sh tests/*.py; do
   if ! grep -q "SPDX-License-Identifier: MIT" "$file"; then
     bad "missing SPDX MIT header: $file"
   fi
@@ -76,7 +93,7 @@ else
 fi
 
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck -x install-user.sh helper/*.sh helper/set-cpu-profile helper/set-governor scripts/*.sh
+  shellcheck -x install-user.sh uninstall-user.sh helper/*.sh helper/set-cpu-profile helper/set-governor scripts/*.sh
   ok "shellcheck"
 else
   warn "shellcheck not installed; skipped"

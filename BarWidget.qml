@@ -90,8 +90,8 @@ BarWidget {
     }
     if (state.ppd !== "") parts.push(strings.t("bar.ppd") + " " + state.ppd)
     if (state.governor !== "") parts.push(strings.t("bar.governor") + " " + state.governor)
-    if (governorWarning) parts.push("governor warning")
-    if (eppWarning) parts.push("EPP warning")
+    if (governorWarning) parts.push(strings.t("bar.governor_warning"))
+    if (eppWarning) parts.push(strings.t("bar.epp_warning"))
     if (active && state.helper === "legacy") parts.push(strings.t("bar.cpu_helper_outdated"))
     if (active && state.helper === "absent") parts.push(strings.t("bar.cpu_helper_absent"))
     if (cpuMax) parts.push(strings.t("bar.max_cpu"))
@@ -398,7 +398,7 @@ BarWidget {
       Text {
         anchors.centerIn: parent
         visible: root.iconGlyph === "" && !barLabel.visible
-        text: "GAME"
+        text: strings.t("bar.fallback_label")
         color: root.iconColor
         font.family: button.fontFamily
         font.pixelSize: Style.font.bodySmall

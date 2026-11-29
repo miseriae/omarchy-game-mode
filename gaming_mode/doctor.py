@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 from pathlib import Path
 from .config import load_config
@@ -15,7 +16,7 @@ from .hardware import (
     helper_cool_pct_available,
     helper_status,
 )
-from .paths import config_file
+from .paths import config_file, plugin_root, state_file
 from .profiles import auto_cool_active, guard_active
 from .status import _fmt, status_payload
 from .telemetry import hypr_monitors
@@ -133,6 +134,58 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         ),
     )
 
+    config_path = config_file()
+    if config_path.is_file():
+        try:
+            raw_config = json.loads(config_path.read_text(encoding="utf-8"))
+            if not isinstance(raw_config, dict):
+                _doctor_line(lines, "warn", "config is not a JSON object: %s" % config_path)
+                fails += 1
+        except (OSError, ValueError) as exc:
+            _doctor_line(
+                lines,
+                "warn",
+                "config is not valid JSON: %s (%s)" % (config_path, exc),
+            )
+            fails += 1
+
+    state_path = state_file()
+    if state_path.is_file():
+        try:
+            raw_state = json.loads(state_path.read_text(encoding="utf-8"))
+            if not isinstance(raw_state, dict):
+                _doctor_line(lines, "warn", "state is not a JSON object: %s" % state_path)
+                fails += 1
+        except (OSError, ValueError) as exc:
+            _doctor_line(
+                lines,
+                "warn",
+                "state is not valid JSON: %s (%s)" % (state_path, exc),
+            )
+            fails += 1
+
+    cli_link = Path.home() / ".local/bin/gaming-mode"
+    expected_cli = plugin_root() / "bin/gaming-mode"
+    if not cli_link.exists():
+        _doctor_line(lines, "warn", "CLI link is missing; re-run install-user.sh")
+    elif expected_cli.exists() and cli_link.resolve() != expected_cli.resolve():
+        _doctor_line(
+            lines,
+            "warn",
+            "CLI link points to %s instead of %s" % (cli_link.resolve(), expected_cli),
+        )
+    for unit_name in (
+        "gaming-mode-recover.service",
+        "gaming-mode-guard.service",
+    ):
+        unit_path = Path.home() / ".config/systemd/user" / unit_name
+        if not unit_path.is_file():
+            _doctor_line(
+                lines,
+                "warn",
+                "user unit missing: %s; re-run install-user.sh" % unit_path,
+            )
+
     helper = helper_status()
     if helper == "installed":
         caps = helper_capabilities()
@@ -245,6 +298,35 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 "warn",
                 "gamemode.ini custom start/end hooks are missing; re-run install-user.sh",
             )
+        missing_hooks = set()
+        for line in text.splitlines():
+            match = re.match(r"^\s*(?:start|end)\s*=\s*(.+?)\s*$", line)
+            if not match:
+                continue
+            try:
+                argv = shlex.split(match.group(1))
+            except ValueError:
+                _doctor_line(
+                    lines,
+                    "warn",
+                    "gamemode.ini hook is not parseable: %s" % line.strip(),
+                )
+                fails += 1
+                continue
+            if not argv:
+                continue
+            executable = argv[0]
+            if not os.path.isabs(executable):
+                executable = shutil.which(executable) or executable
+            if not Path(executable).is_file():
+                missing_hooks.add(executable)
+        for executable in sorted(missing_hooks):
+            _doctor_line(
+                lines,
+                "warn",
+                "gamemode.ini hook points to a missing executable: %s" % executable,
+            )
+            fails += 1
     elif tools.get("gamemode"):
         _doctor_line(lines, "warn", "~/.config/gamemode.ini is missing")
 
@@ -499,8 +581,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "ASUS tools detected; MUX and fan curves remain manual/optional",
         )
 
-    print("\n".join(lines))
-    if args.json:
+    json_only = bool(getattr(args, "json_only", False))
+    if not json_only:
+        print("\n".join(lines))
+    if args.json or json_only:
         print(
             json.dumps(
                 {

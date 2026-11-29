@@ -8,11 +8,8 @@ import shutil
 from pathlib import Path
 from .constants import (
     COOL_MAX_PCT,
-    COOL_MAX_PCT_MIN,
-    COOL_MAX_PCT_MAX,
     HELPER_PROFILE_SCRIPT,
     HELPER_PROFILE_UNIT,
-    HELPER_RULE,
     HELPER_SCRIPT,
     HELPER_UNIT,
     PPD_IFACE,

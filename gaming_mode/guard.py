@@ -4,7 +4,7 @@ import argparse
 import time
 from .constants import COOL_EPP, DESIRED_GOVERNOR, SAFE_EPP
 from .config import load_config
-from .hardware import cool_max_ok, cpu_profiles, epp, epp_supported, epp_supports, governor, helper_status
+from .hardware import cool_max_ok, cpu_profiles, epp, epp_supported, epp_supports, governor
 from .lifecycle import _set_cpu_profile
 from .profiles import (
     _repair_cpu_profile,

@@ -25,8 +25,48 @@ def default_state() -> dict:
         "helper": "absent",
         "governor_managed": False,
         "epp_managed": False,
+        "boot_id": "",
         "updated": 0,
     }
+
+
+def current_boot_id() -> str:
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def boot_time() -> int | None:
+    try:
+        for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines():
+            if line.startswith("btime "):
+                return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def state_is_stale(state: dict) -> bool:
+    """Return True only when we can prove the state came from an earlier boot."""
+    recorded = str(state.get("boot_id") or "")
+    current = current_boot_id()
+    if recorded and current:
+        return recorded != current
+    if recorded:
+        return False
+
+    # State written before boot_id was introduced. Compare its timestamp with
+    # the kernel boot time so an upgrade during a live session does not recover
+    # (and therefore deactivate) that session.
+    try:
+        updated = int(state.get("updated", 0))
+    except (TypeError, ValueError):
+        updated = 0
+    started = boot_time()
+    if started is None:
+        return updated == 0
+    return updated < started - 5
 
 
 def load_state() -> dict:
@@ -63,6 +103,7 @@ def load_state() -> dict:
     state["battery"] = bool(state.get("battery"))
     state["governor_managed"] = bool(state.get("governor_managed"))
     state["epp_managed"] = bool(state.get("epp_managed"))
+    state["boot_id"] = str(state.get("boot_id") or "")
     return state
 
 
@@ -71,6 +112,7 @@ def save_state(state: dict) -> None:
     state = dict(state)
     state["version"] = 1
     state["active"] = bool(state.get("reasons"))
+    state["boot_id"] = current_boot_id()
     state["updated"] = int(time.time())
 
     fd, tmp = tempfile.mkstemp(prefix=".state.", dir=state_dir())

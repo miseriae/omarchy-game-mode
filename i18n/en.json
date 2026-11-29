@@ -62,6 +62,9 @@
   "bar.manual": "manual",
   "bar.ppd": "PPD",
   "bar.governor": "governor",
+  "bar.governor_warning": "governor warning",
+  "bar.epp_warning": "EPP warning",
+  "bar.fallback_label": "GAME",
   "bar.cpu_helper_outdated": "CPU helper outdated",
   "bar.cpu_helper_absent": "CPU helper absent",
   "bar.max_cpu": "MAX CPU",
@@ -70,5 +73,14 @@
   "bar.working": "working…",
   "bar.error": "error",
   "bar.hint": "left: toggle · right: panel",
-  "panel.unavailable": "unavailable"
+  "panel.unavailable": "unavailable",
+  "panel.auto_off": "off",
+  "panel.pending": " · pending",
+  "panel.next": " · next",
+  "panel.on_value": "on",
+  "panel.guard_running": "on · guard running",
+  "panel.invalid_status": "Invalid status output",
+  "panel.parse_status_failed": "Could not parse status output",
+  "panel.thermal_failed": "Thermal read failed:",
+  "panel.error_prefix": "Error:"
 }

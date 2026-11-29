@@ -124,7 +124,6 @@ class HardwareTests(unittest.TestCase):
             mock.patch.object(lifecycle, "epp_supported", return_value=True),
             mock.patch.object(lifecycle, "epp_supports", return_value=True),
             mock.patch.object(lifecycle, "helper_status", return_value=helper),
-            mock.patch.object(lifecycle, "helper_cool_available", return_value=True),
             mock.patch.object(lifecycle, "on_battery", return_value=False),
             mock.patch.object(
                 lifecycle, "notify", side_effect=lambda t, b: notes.append((t, b))
@@ -196,6 +195,29 @@ class HardwareTests(unittest.TestCase):
             }
         )
         self.assertIn("PPD: unavailable", text)
+
+    def test_status_ppd_detail_handles_partial_state(self) -> None:
+        payload = {
+            "active": True,
+            "ppd": "performance",
+            "ppd_available": True,
+            "ppd_set": "",
+            "baseline": "balanced",
+        }
+        text = status.format_status(payload)
+        self.assertIn("PPD: performance (baseline balanced)", text)
+        self.assertNotIn("(set ,", text)
+
+        payload["ppd_set"] = "performance"
+        text = status.format_status(payload)
+        self.assertIn(
+            "PPD: performance (set performance, baseline balanced)", text
+        )
+
+        payload["active"] = False
+        text = status.format_status(payload)
+        self.assertIn("PPD: performance", text)
+        self.assertNotIn("baseline balanced", text)
 
     def test_agents_limit_reported(self) -> None:
         home = Path(self.tmp.name) / "home"

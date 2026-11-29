@@ -15,6 +15,7 @@ from .lifecycle import (
     cmd_recover,
 )
 from .paths import plugin_root
+from .profiles import cancel_auto_cool, stop_guard
 from .state import load_state
 from .status import format_status, status_payload
 from .util import log
@@ -72,6 +73,19 @@ def cmd_install_helper(args: argparse.Namespace) -> int:
 
 
 def cmd_uninstall_helper(args: argparse.Namespace) -> int:
+    # Restore the session before the helper disappears. Otherwise an active
+    # guard keeps trying to repair a profile that no longer exists.
+    state = load_state()
+    if state.get("active"):
+        rc = _deactivate(True, None)
+        if rc != 0:
+            print(
+                "Warning: could not turn off game mode cleanly; continuing "
+                "with helper removal.",
+                file=sys.stderr,
+            )
+    stop_guard()
+    cancel_auto_cool()
     return _run_sudo_script("uninstall.sh")
 
 
@@ -135,6 +149,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor = sub.add_parser("doctor", help="check helper, profiles, GameMode, and telemetry")
     doctor.add_argument("--json", action="store_true", help="also print a JSON summary")
+    doctor.add_argument(
+        "--json-only",
+        action="store_true",
+        help="print only the JSON summary (for scripts)",
+    )
     doctor.set_defaults(func=cmd_doctor)
 
     guard = sub.add_parser("guard", help="run the adaptive COOL guard (internal)")

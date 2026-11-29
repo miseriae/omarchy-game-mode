@@ -129,8 +129,10 @@ gaming_mode/
   profiles.py                     CPU profiles and auto-COOL helpers
   config.py, state.py             persistent config/state
   paths.py, constants.py, util.py shared foundations
-install-user.sh                   links the CLI, writes config, installs the
-                                  login recovery and adaptive-guard user units
+install-user.sh                   links the CLI, creates config if missing,
+                                  installs the recovery/guard user units
+uninstall-user.sh                 removes the user link and units (--purge also
+                                  removes generated config/state)
 gamemode.ini.in                   portable GameMode config template
 systemd/gaming-mode-recover.service
 systemd/gaming-mode-guard.service
@@ -145,6 +147,8 @@ helper/
 scripts/check.sh                  local/CI validation
 tests/test_logic.py               pure-logic tests
 tests/test_hardware.py            mocked CPU/PPD/helper/Agents fixtures
+tests/test_recovery.py            boot-aware recovery tests
+tests/test_install.py             installer tests in a temporary HOME
 CHANGELOG.md
 ```
 
@@ -173,16 +177,18 @@ PLUGIN_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/io.github.miseriae
 The script:
 
 - links `bin/gaming-mode` into `~/.local/bin/gaming-mode`
-- writes `~/.config/gamemode.ini` with your absolute CLI path, backing up an
-  existing file first
-- installs and enables the `gaming-mode-recover` user unit
-- installs the `gaming-mode-guard` user unit (started only while game mode is
-  active and adaptive COOL is enabled)
+- creates `~/.config/gamemode.ini` only when it is missing; an existing file is
+  preserved, and `--force` regenerates it after making a backup
+- installs or updates the `gaming-mode-recover` and `gaming-mode-guard` user
+  units only when their content changes
+- enables the boot-aware `gaming-mode-recover` unit, which clears state only
+  from an earlier boot
 - prints the keybind, bar, helper, and `cpu auto` commands
 
 It does not use `sudo`/`pkexec` and does not edit `bindings.lua` or
-`shell.json`. It backs up an existing CLI link, `gamemode.ini`, and recovery
-unit instead of replacing them silently.
+`shell.json`. It backs up an existing CLI link before replacing it. Re-running
+the script is safe: it does not rewrite an existing `gamemode.ini` and does not
+create duplicate unit/config backups.
 
 The setup script prints the absolute CLI path. The examples below use
 `gaming-mode`; Omarchy normally has `~/.local/bin` on `PATH`. If yours does not,
@@ -302,14 +308,19 @@ from before 0.4.0 cannot apply COOL; the timer is not scheduled in that case.
 ```sh
 gaming-mode doctor
 gaming-mode doctor --json
+gaming-mode doctor --json-only
 ```
+
+`--json` keeps the human-readable report and appends the JSON summary;
+`--json-only` prints just the JSON object for scripts.
 
 Checks the helper and its versioned capability contract, CPU
 vendor/driver/profiles, EPP availability, PPD (optional), governor/EPP/max-frequency,
-GameMode daemon (optional), stale state, auto-COOL/guard state, `gamemode.ini`
-hooks, the `gamemodeauto` preload, GPU/CPU telemetry, shader caches, PPD actions,
-Hyprland VRR, and the Omarchy Agents refresh burst. It returns status 1 only for
-a broken configured profile, not for optional tools that are absent.
+GameMode daemon (optional), stale state, auto-COOL/guard state, malformed
+config/state JSON, the CLI link and user units, `gamemode.ini` hook paths, the
+`gamemodeauto` preload, GPU/CPU telemetry, shader caches, PPD actions, Hyprland
+VRR, and the Omarchy Agents refresh burst. It returns status 1 only for a broken
+configured profile, not for optional tools that are absent.
 
 ### 5. Confirm the bar widget
 
@@ -336,6 +347,7 @@ gaming-mode config set auto_cool_delay_s 45
 gaming-mode config set adaptive_cool true
 gaming-mode config set cool_max_pct 85
 gaming-mode doctor
+gaming-mode doctor --json-only  # machine-readable summary
 gaming-mode recover
 ./scripts/check.sh        # local validation (qmllint/plugin validate when available)
 ```
@@ -506,7 +518,7 @@ and a recovery plan.
   invoke `sudo`/`pkexec`; the only privileged path is the separate
   `gaming-mode install-helper` command, which runs in a terminal.
 - `install-user.sh` writes only user-owned files: `~/.local/bin`,
-  `~/.config/gamemode.ini` (with a backup), and
+  `~/.config/gamemode.ini` (only when missing), and
   `~/.config/systemd/user/gaming-mode-recover.service` plus
   `gaming-mode-guard.service`. It prints the keybind and bar commands rather
   than editing those configs.
@@ -517,9 +529,10 @@ and a recovery plan.
   PPD baseline and the `powersave` governor; the helper also resets any COOL CPU
   max-frequency cap. `uninstall-helper` restores the governor and cap before
   removing the helper files.
-- No user configuration is overwritten without an explicit command: the helper
-  install and the `install-user.sh` config write are both user-initiated, and
-  an existing `gamemode.ini` is backed up.
+- No user configuration is overwritten silently: an existing `gamemode.ini` is
+  preserved unless `install-user.sh --force` is used, and that path backs up the
+  old file first. The root helper is installed only by the explicit
+  `install-helper` command.
 - The marketplace's automated security baseline may report the `installer`,
   `privilege`, and `service-management` capabilities because of the user setup
   script, the root helper, and the systemd units. These are documented above
@@ -598,21 +611,21 @@ next game start.
 ## Uninstall
 
 ```sh
+PLUGIN_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/io.github.miseriae.game-mode"
+
 gaming-mode off --force
-gaming-mode uninstall-helper      # if installed; restores powersave and the COOL cap
+gaming-mode uninstall-helper      # restores the session, governor, cap, and EPP
+"$PLUGIN_DIR/uninstall-user.sh"   # keeps user config/state
+# or: "$PLUGIN_DIR/uninstall-user.sh" --purge
 
 omarchy plugin disable io.github.miseriae.game-mode
 omarchy plugin remove io.github.miseriae.game-mode
-
-rm -f ~/.local/bin/gaming-mode
-rm -f ~/.config/gamemode.ini
-
-systemctl --user disable --now gaming-mode-recover.service
-systemctl --user disable --now gaming-mode-guard.service
-rm -f ~/.config/systemd/user/gaming-mode-recover.service
-rm -f ~/.config/systemd/user/gaming-mode-guard.service
-systemctl --user daemon-reload
 ```
+
+`uninstall-user.sh` stops the user units, removes the CLI link and unit files,
+and calls `gaming-mode off --force` first. It keeps `~/.config/gamemode.ini` and
+the `gaming-mode` config/state directories unless `--purge` is given. The root
+helper is never removed by that script.
 
 Remove the `SUPER + SHIFT + F12` line from `~/.config/hypr/bindings.lua` and
 reload Hyprland.

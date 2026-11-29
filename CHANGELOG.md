@@ -2,6 +2,28 @@
 
 <!-- SPDX-License-Identifier: MIT -->
 
+## Unreleased
+
+- Made `install-user.sh` safe to re-run: an existing `gamemode.ini` is
+  preserved unless `--force` is used, units are only replaced when they change,
+  and unchanged CLI links no longer create backups.
+- Made recovery boot-aware. State records the kernel boot ID, and the login
+  unit only clears state from an earlier boot; pre-boot-ID state falls back to
+  the boot timestamp so upgrading during a live session is safe.
+- Added `uninstall-user.sh`, which stops the user units, restores the current
+  session through `gaming-mode off`, and keeps user config/state unless
+  `--purge` is given.
+- Made `uninstall-helper` end game mode and stop the guard before removing the
+  root helper. The helper uninstaller now resets EPP to a balanced value when
+  PPD is not active.
+- Validated the desktop user name before writing the polkit rule.
+- Added `doctor --json-only`, malformed config/state warnings, CLI-link/user
+  unit checks, and missing `gamemode.ini` hook-path checks.
+- Fixed the `status` PPD detail when only a baseline is known, and translated
+  the remaining panel/bar status strings. `scripts/check.sh` now verifies that
+  every `strings.t(...)` key exists in `i18n/en.json`.
+- Added installer, uninstaller, and boot-aware recovery tests (39 total).
+
 ## 0.7.1 — 2026-11-29
 
 - Refactored the monolithic 3,000-line CLI into the `gaming_mode/` package.

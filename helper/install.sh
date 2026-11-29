@@ -17,6 +17,14 @@ if [[ -z $user ]]; then
   echo "Run: sudo GAMING_MODE_USER=$USER bash $0" >&2
   exit 1
 fi
+if [[ ! $user =~ ^[A-Za-z_][A-Za-z0-9_.-]{0,63}$ ]]; then
+  echo "Invalid desktop user name: $user" >&2
+  exit 1
+fi
+if ! id -u "$user" >/dev/null 2>&1; then
+  echo "Desktop user does not exist: $user" >&2
+  exit 1
+fi
 
 install -d -m 0755 -o root -g root /usr/local/lib/gaming-mode
 install -m 0755 -o root -g root "$here/set-governor" /usr/local/lib/gaming-mode/set-governor

@@ -3,10 +3,8 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from pathlib import Path
 from .constants import (
     CONFIG_DEFAULTS,
-    COOL_MAX_PCT,
     COOL_MAX_PCT_MIN,
     COOL_MAX_PCT_MAX,
 )

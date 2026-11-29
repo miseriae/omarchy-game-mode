@@ -2,7 +2,6 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
-import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
@@ -71,19 +70,21 @@ Panel {
   readonly property string defaultCpuProfile: current && current.default_cpu_profile
     ? String(current.default_cpu_profile) : "safe"
   readonly property string autoCoolValue: {
-    var text = autoCoolDelay > 0 ? (String(autoCoolDelay) + "s") : "off"
+    var text = autoCoolDelay > 0 ? (String(autoCoolDelay) + "s") : strings.t("panel.auto_off")
     if (autoCoolActive)
-      text += " · pending"
+      text += strings.t("panel.pending")
     else if (!active && autoCoolDelay > 0)
-      text += " · next"
+      text += strings.t("panel.next")
     return text
   }
   readonly property bool adaptiveCool: current ? current.adaptive_cool === true : false
   readonly property bool guardActive: current ? current.guard_active === true : false
   readonly property string adaptiveValue: {
-    var text = adaptiveCool ? (guardActive ? "on · guard running" : "on") : "off"
+    var text = adaptiveCool
+      ? (guardActive ? strings.t("panel.guard_running") : strings.t("panel.on_value"))
+      : strings.t("panel.auto_off")
     if (!active && adaptiveCool)
-      text += " · next"
+      text += strings.t("panel.next")
     return text
   }
   readonly property string coolMaxValue: String(coolMaxPct) + "% · default"
@@ -217,9 +218,9 @@ Panel {
       if (parsed && typeof parsed === "object")
         thermal = parsed
       else
-        thermalError = "Invalid status output"
+        thermalError = strings.t("panel.invalid_status")
     } catch (e) {
-      thermalError = "Could not parse status output"
+      thermalError = strings.t("panel.parse_status_failed")
     }
   }
 
@@ -608,7 +609,7 @@ Panel {
           visible: root.thermalError !== ""
           width: parent.width
           wrapMode: Text.Wrap
-          text: "Thermal read failed: " + root.thermalError
+          text: strings.t("panel.thermal_failed") + " " + root.thermalError
           color: root.urgent
           font.family: root.fontFamily
           font.pixelSize: Style.font.bodySmall
@@ -929,7 +930,7 @@ Panel {
           visible: root.lastError !== ""
           width: parent.width
           wrapMode: Text.Wrap
-          text: "Error: " + root.lastError
+          text: strings.t("panel.error_prefix") + " " + root.lastError
           color: root.urgent
           font.family: root.fontFamily
           font.pixelSize: Style.font.bodySmall

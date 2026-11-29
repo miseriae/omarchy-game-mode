@@ -4,18 +4,15 @@ import re
 from . import paths
 from .constants import (
     AUTO_COOL_UNIT,
-    COOL_EPP,
     COOL_MAX_PCT,
     COOL_MAX_PCT_MIN,
     COOL_MAX_PCT_MAX,
     DESIRED_GOVERNOR,
     GUARD_UNIT,
-    SAFE_EPP,
 )
 from .config import load_config
 from .hardware import (
     epp,
-    epp_supported,
     governor,
     helper_cool_available,
     helper_cool_pct_available,
@@ -24,8 +21,7 @@ from .hardware import (
     profile_helper_available,
 )
 from .state import load_state, locked, save_state
-from .telemetry import gpu_busy_percent
-from .util import ipc_refresh, log, read_text, run, to_number
+from .util import ipc_refresh, read_text, run, to_number
 
 def set_governor(gov: str) -> tuple[bool, str]:
     if gov not in ("powersave", "performance"):

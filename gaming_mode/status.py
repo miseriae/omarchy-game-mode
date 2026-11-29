@@ -117,6 +117,20 @@ def status_payload(thermal: bool = False) -> dict:
     return payload
 
 
+def _ppd_detail(payload: dict) -> str:
+    if not payload.get("active"):
+        return ""
+    ppd_set = payload.get("ppd_set") or ""
+    baseline = payload.get("baseline") or ""
+    if ppd_set and baseline:
+        return f" (set {ppd_set}, baseline {baseline})"
+    if ppd_set:
+        return f" (set {ppd_set})"
+    if baseline:
+        return f" (baseline {baseline})"
+    return ""
+
+
 def format_status(payload: dict) -> str:
     reasons = ", ".join(payload.get("reasons") or []) or "none"
     lines = [
@@ -125,11 +139,7 @@ def format_status(payload: dict) -> str:
         % (
             payload.get("ppd")
             or ("unavailable" if payload.get("ppd_available") is False else "?"),
-            (
-                f" (set {payload.get('ppd_set')}, baseline {payload.get('baseline')})"
-                if payload.get("baseline")
-                else ""
-            ),
+            _ppd_detail(payload),
         ),
         "Governor: %s%s; EPP: %s%s"
         % (

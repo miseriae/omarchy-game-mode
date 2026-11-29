@@ -21,7 +21,6 @@ from .hardware import (
     epp_supports,
     governor,
     helper_available,
-    helper_cool_available,
     helper_cool_pct_available,
     helper_status,
     legacy_helper_available,
@@ -32,8 +31,6 @@ from .hardware import (
 )
 from .profiles import (
     apply_cool_profile,
-    apply_max_profile,
-    apply_safe_profile,
     cancel_auto_cool,
     guard_active,
     restore_governor_profile,
@@ -43,7 +40,7 @@ from .profiles import (
     start_guard,
     stop_guard,
 )
-from .state import load_state, locked, save_state
+from .state import load_state, locked, save_state, state_is_stale
 from .util import ipc_refresh, log, notify
 
 def _activate(reason: str, allow_battery: bool) -> int:
@@ -677,6 +674,9 @@ def cmd_config(args: argparse.Namespace) -> int:
 def cmd_recover(args: argparse.Namespace) -> int:
     state = load_state()
     if not state["active"]:
+        return 0
+    if not state_is_stale(state):
+        log().info("recover: state belongs to the current boot; leaving it active")
         return 0
     log().info("recovering stale game mode state: %s", state.get("reasons"))
     return _deactivate(True, None, quiet=True)
