@@ -39,6 +39,10 @@ def load_config() -> dict:
         elif text in ("0", "false", "no", "off"):
             config["adaptive_cool"] = False
 
+    source = str(raw.get("gpu_source", config["gpu_source"]))
+    if source in ("auto", "nvidia", "amd", "intel", "none"):
+        config["gpu_source"] = source
+
     for key, low, high in (
         ("cpu_pressure_max", 5, 50),
         ("gpu_busy_min", 30, 90),

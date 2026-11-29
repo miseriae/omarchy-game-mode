@@ -542,6 +542,45 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     "the daemon and custom hooks still work. See README troubleshooting.",
                 )
 
+    gpu_cards = gpu_caps.get("cards") or []
+    if gpu_cards:
+        def _gpu_label(card: dict) -> str:
+            return (
+                card.get("product_name")
+                or card.get("pci_id")
+                or card.get("card")
+                or card.get("driver")
+                or "?"
+            )
+
+        integrated_names = [
+            _gpu_label(card)
+            for card in gpu_cards
+            if card.get("role") == "integrated"
+        ]
+        discrete_names = [
+            _gpu_label(card)
+            for card in gpu_cards
+            if card.get("role") == "discrete"
+        ]
+        _doctor_line(
+            lines,
+            "ok",
+            "GPU topology: integrated %s; discrete %s; source %s"
+            % (
+                ", ".join(integrated_names) or "none",
+                ", ".join(discrete_names) or "none",
+                payload.get("gpu_source") or "auto",
+            ),
+        )
+        if payload.get("discrete_gpu_unavailable"):
+            _doctor_line(
+                lines,
+                "warn",
+                "discrete GPU exists but its telemetry is unavailable; the "
+                "adaptive guard will hold rather than use the iGPU",
+            )
+
     gpu = payload.get("gpu")
     if gpu:
         throttle = ", ".join(gpu.get("throttle") or []) or "none"
@@ -552,9 +591,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         _doctor_line(
             lines,
             level,
-            "GPU (%s): %s%%, %s C, %s W, %s MHz, throttle=%s"
+            "GPU (%s, %s): %s%%, %s C, %s W, %s MHz, throttle=%s"
             % (
                 gpu.get("vendor") or "?",
+                gpu.get("role") or "?",
                 _fmt(gpu.get("util_percent")),
                 _fmt(gpu.get("temp_c")),
                 _fmt(gpu.get("power_w")),

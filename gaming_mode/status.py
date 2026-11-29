@@ -107,6 +107,7 @@ def status_payload(thermal: bool = False) -> dict:
         "auto_cool_delay_s": config["auto_cool_delay_s"],
         "auto_cool_active": (auto_cool_active() if active else False),
         "adaptive_cool": config["adaptive_cool"],
+        "gpu_source": config["gpu_source"],
         "guard_active": (guard_active() if active else False),
         "helper": helper,
         "governor_managed": bool(state.get("governor_managed", False)),

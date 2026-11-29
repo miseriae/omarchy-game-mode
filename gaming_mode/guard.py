@@ -65,7 +65,7 @@ def cmd_guard(args: argparse.Namespace) -> int:
             continue
 
         pressure = cpu_pressure_some()
-        util = gpu_busy_percent()
+        util = gpu_busy_percent(config.get("gpu_source", "auto"))
 
         if pressure is None or util is None:
             cool_streak = 0

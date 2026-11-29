@@ -371,26 +371,59 @@ def cpu_capabilities() -> dict:
     }
 
 
+def _mib(value: str) -> float | None:
+    number = to_number(value)
+    return number / (1024 * 1024) if number is not None else None
+
+
+def _gpu_role(vendor: str, driver: str, vram_mib: float | None, lmem_mib: float | None) -> str:
+    if vendor == "nvidia":
+        return "discrete"
+    if vendor == "intel":
+        if lmem_mib is not None and lmem_mib > 0:
+            return "discrete"
+        if driver == "xe" and vram_mib is not None and vram_mib >= 1024:
+            return "discrete"
+        return "integrated"
+    if vendor == "amd":
+        if vram_mib is not None and vram_mib < 1024:
+            return "integrated"
+        return "discrete"
+    return "unknown"
+
+
 def drm_cards() -> list[dict]:
     cards: list[dict] = []
-    for card in glob.glob("/sys/class/drm/card[0-9]*"):
+    for card in glob.glob(str(DRM_ROOT / "card[0-9]*")):
         if not re.fullmatch(r"card\d+", os.path.basename(card)):
             continue
-        device = os.path.join(card, "device")
-        vendor_id = read_text(os.path.join(device, "vendor"))
-        driver = os.path.basename(os.path.realpath(os.path.join(device, "driver")))
-        vram = to_number(read_text(os.path.join(device, "mem_info_vram_total")))
+        device = Path(card) / "device"
+        vendor_id = read_text(device / "vendor")
+        vendor = {
+            "0x1002": "amd",
+            "0x10de": "nvidia",
+            "0x8086": "intel",
+        }.get(vendor_id, "other")
+        driver = os.path.basename(os.path.realpath(device / "driver"))
+        vram_mib = _mib(read_text(device / "mem_info_vram_total"))
+        lmem_mib = _mib(read_text(device / "lmem_total_bytes"))
+        role = _gpu_role(vendor, driver, vram_mib, lmem_mib)
+        uevent = read_text(device / "uevent")
+        match = re.search(r"^PCI_ID=([0-9A-Fa-f:]+)$", uevent, re.M)
         cards.append(
             {
                 "card": os.path.basename(card),
                 "vendor_id": vendor_id,
-                "vendor": {
-                    "0x1002": "amd",
-                    "0x10de": "nvidia",
-                    "0x8086": "intel",
-                }.get(vendor_id, "other"),
+                "vendor": vendor,
                 "driver": driver,
-                "vram_total_mib": vram / (1024 * 1024) if vram is not None else None,
+                "role": role,
+                "integrated": role == "integrated",
+                "boot_vga": read_text(device / "boot_vga") == "1",
+                "runtime_status": read_text(device / "power/runtime_status"),
+                "pci_id": match.group(1) if match else "",
+                "product_name": read_text(device / "product_name"),
+                "vram_total_mib": vram_mib,
+                "lmem_total_mib": lmem_mib,
             }
         )
     return cards
@@ -402,11 +435,19 @@ def gpu_capabilities() -> dict:
     for card in cards:
         if card["vendor"] not in vendors:
             vendors.append(card["vendor"])
+    integrated = [card for card in cards if card["role"] == "integrated"]
+    discrete = [card for card in cards if card["role"] == "discrete"]
     nvidia_smi = shutil.which("nvidia-smi") is not None
     return {
         "vendors": vendors,
         "cards": cards,
+        "integrated": integrated,
+        "discrete": discrete,
+        "has_integrated": bool(integrated),
+        "has_discrete": bool(discrete),
         "nvidia_smi": nvidia_smi,
+        "nvidia_driver": Path("/proc/driver/nvidia/version").is_file(),
+        "nvml": bool(glob.glob("/usr/lib*/libnvidia-ml.so*")),
         "amdgpu": "amd" in vendors,
         "intel": "intel" in vendors,
         "asusctl": shutil.which("asusctl") is not None,

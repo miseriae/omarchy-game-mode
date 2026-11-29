@@ -558,6 +558,7 @@ def cmd_config(args: argparse.Namespace) -> int:
             "       gaming-mode config set adaptive_cool true|false\n"
             "       gaming-mode config set cpu_pressure_max 5..50\n"
             "       gaming-mode config set gpu_busy_min 30..90\n"
+            "       gaming-mode config set gpu_source auto|nvidia|amd|intel|none\n"
             "       gaming-mode config set cool_max_pct 50..95",
             file=sys.stderr,
         )
@@ -578,6 +579,12 @@ def cmd_config(args: argparse.Namespace) -> int:
         else:
             print("adaptive_cool must be true or false", file=sys.stderr)
             return 2
+    elif key == "gpu_source":
+        text = str(value)
+        if text not in ("auto", "nvidia", "amd", "intel", "none"):
+            print("gpu_source must be auto, nvidia, amd, intel, or none", file=sys.stderr)
+            return 2
+        config[key] = text
     elif key in ("cpu_pressure_max", "gpu_busy_min", "cool_max_pct"):
         try:
             number = int(value)
@@ -665,6 +672,7 @@ def cmd_config(args: argparse.Namespace) -> int:
         "auto_cool_delay_s",
         "cpu_pressure_max",
         "gpu_busy_min",
+        "gpu_source",
         "cool_max_pct",
     ):
         stop_guard()

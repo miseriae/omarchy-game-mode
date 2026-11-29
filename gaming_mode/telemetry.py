@@ -8,7 +8,7 @@ import re
 import time
 from pathlib import Path
 from .constants import THROTTLE_BITS
-from .hardware import drm_cards
+from .hardware import DRM_ROOT, drm_cards
 from .util import read_text, run, to_number
 
 class _NvmlUtilization(ctypes.Structure):
@@ -18,66 +18,199 @@ class _NvmlUtilization(ctypes.Structure):
     ]
 
 
+class _NvmlMemory(ctypes.Structure):
+    _fields_ = [
+        ("total", ctypes.c_ulonglong),
+        ("free", ctypes.c_ulonglong),
+        ("used", ctypes.c_ulonglong),
+    ]
+
+
 _nvml_lib = None
-_nvml_handle: int | None = None
+_nvml_handles: list[int] | None = None
 _nvml_unavailable = False
+
+
+def _nvml_ready() -> bool:
+    global _nvml_lib, _nvml_handles, _nvml_unavailable
+    if _nvml_unavailable:
+        return False
+    if _nvml_handles is not None:
+        return True
+    try:
+        lib = ctypes.CDLL("libnvidia-ml.so.1")
+        init = getattr(lib, "nvmlInit_v2", None) or lib.nvmlInit
+        init.restype = ctypes.c_int
+        if init() != 0:
+            _nvml_unavailable = True
+            return False
+
+        count = ctypes.c_uint()
+        get_count = getattr(lib, "nvmlDeviceGetCount_v2", None) or lib.nvmlDeviceGetCount
+        get_count.argtypes = [ctypes.POINTER(ctypes.c_uint)]
+        get_count.restype = ctypes.c_int
+        if get_count(ctypes.byref(count)) != 0 or count.value < 1:
+            _nvml_unavailable = True
+            return False
+
+        get_handle = (
+            getattr(lib, "nvmlDeviceGetHandleByIndex_v2", None)
+            or lib.nvmlDeviceGetHandleByIndex
+        )
+        get_handle.argtypes = [ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p)]
+        get_handle.restype = ctypes.c_int
+        handles: list[int] = []
+        for index in range(count.value):
+            handle = ctypes.c_void_p()
+            if get_handle(index, ctypes.byref(handle)) == 0 and handle.value:
+                handles.append(handle.value)
+        if not handles:
+            _nvml_unavailable = True
+            return False
+
+        optional = {
+            "nvmlDeviceGetUtilizationRates": [
+                ctypes.c_void_p,
+                ctypes.POINTER(_NvmlUtilization),
+            ],
+            "nvmlDeviceGetTemperature": [
+                ctypes.c_void_p,
+                ctypes.c_uint,
+                ctypes.POINTER(ctypes.c_uint),
+            ],
+            "nvmlDeviceGetPowerUsage": [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_uint),
+            ],
+            "nvmlDeviceGetClockInfo": [
+                ctypes.c_void_p,
+                ctypes.c_uint,
+                ctypes.POINTER(ctypes.c_uint),
+            ],
+            "nvmlDeviceGetMemoryInfo": [
+                ctypes.c_void_p,
+                ctypes.POINTER(_NvmlMemory),
+            ],
+            "nvmlDeviceGetName": [
+                ctypes.c_void_p,
+                ctypes.c_char_p,
+                ctypes.c_uint,
+            ],
+            "nvmlDeviceGetCurrentClocksThrottleReasons": [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_ulonglong),
+            ],
+        }
+        for name, argtypes in optional.items():
+            function = getattr(lib, name, None)
+            if function is not None:
+                function.argtypes = argtypes
+                function.restype = ctypes.c_int
+
+        _nvml_lib = lib
+        _nvml_handles = handles
+        return True
+    except (OSError, AttributeError, TypeError, ValueError, ctypes.ArgumentError):
+        _nvml_unavailable = True
+        return False
+
 
 def nvidia_utilization_nvml() -> float | None:
     """Read NVIDIA utilization through NVML without spawning nvidia-smi."""
-    global _nvml_lib, _nvml_handle, _nvml_unavailable
-    if _nvml_unavailable:
+    if not _nvml_ready():
         return None
-    try:
-        if _nvml_handle is None:
-            lib = ctypes.CDLL("libnvidia-ml.so.1")
-            lib.nvmlInit_v2.restype = ctypes.c_int
-            if lib.nvmlInit_v2() != 0:
-                _nvml_unavailable = True
-                return None
-            count = ctypes.c_uint()
-            lib.nvmlDeviceGetCount_v2.argtypes = [ctypes.POINTER(ctypes.c_uint)]
-            lib.nvmlDeviceGetCount_v2.restype = ctypes.c_int
-            if lib.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0 or count.value < 1:
-                _nvml_unavailable = True
-                return None
-            handle = ctypes.c_void_p()
-            lib.nvmlDeviceGetHandleByIndex_v2.argtypes = [
-                ctypes.c_uint,
-                ctypes.POINTER(ctypes.c_void_p),
-            ]
-            lib.nvmlDeviceGetHandleByIndex_v2.restype = ctypes.c_int
-            if lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(handle)) != 0:
-                _nvml_unavailable = True
-                return None
-            lib.nvmlDeviceGetUtilizationRates.argtypes = [
-                ctypes.c_void_p,
-                ctypes.POINTER(_NvmlUtilization),
-            ]
-            lib.nvmlDeviceGetUtilizationRates.restype = ctypes.c_int
-            _nvml_lib = lib
-            _nvml_handle = handle.value
+    values: list[float] = []
+    for handle in _nvml_handles or []:
         util = _NvmlUtilization()
         if _nvml_lib.nvmlDeviceGetUtilizationRates(
-            ctypes.c_void_p(_nvml_handle), ctypes.byref(util)
-        ) != 0:
-            return None
-        return float(util.gpu)
-    except (OSError, AttributeError, TypeError, ValueError, ctypes.ArgumentError):
-        _nvml_unavailable = True
-        return None
+            ctypes.c_void_p(handle), ctypes.byref(util)
+        ) == 0:
+            values.append(float(util.gpu))
+    return max(values) if values else None
 
 
-def gpu_busy_percent() -> float | None:
-    """Read only GPU utilization; the guard runs every few seconds.
+def nvidia_nvml_telemetry() -> dict:
+    """Read a basic NVIDIA telemetry snapshot through NVML."""
+    if not _nvml_ready():
+        return {}
 
-    Keep this path deliberately small: NVML when available, then a direct
-    sysfs read for AMD/Intel. The full thermal snapshot is for the panel, not
-    the guard.
-    """
-    value = nvidia_utilization_nvml()
-    if value is not None:
-        return value
+    best_handle = (_nvml_handles or [0])[0]
+    best_util = -1.0
+    for handle in _nvml_handles or []:
+        util = _NvmlUtilization()
+        if _nvml_lib.nvmlDeviceGetUtilizationRates(
+            ctypes.c_void_p(handle), ctypes.byref(util)
+        ) == 0 and float(util.gpu) > best_util:
+            best_util = float(util.gpu)
+            best_handle = handle
 
+    handle = ctypes.c_void_p(best_handle)
+    snapshot = {
+        "name": "NVIDIA GPU",
+        "vendor": "nvidia",
+        "source": "nvml",
+        "role": "discrete",
+        "integrated": False,
+        "boot_vga": False,
+        "runtime_status": "active",
+        "util_percent": best_util if best_util >= 0 else None,
+        "power_w": None,
+        "clock_mhz": None,
+        "temp_c": None,
+        "memory_used_mib": None,
+        "memory_total_mib": None,
+        "throttle_hex": "0x0",
+        "throttle": [],
+    }
+
+    name = ctypes.create_string_buffer(96)
+    if hasattr(_nvml_lib, "nvmlDeviceGetName") and _nvml_lib.nvmlDeviceGetName(
+        handle, name, ctypes.sizeof(name)
+    ) == 0:
+        decoded = name.value.decode("utf-8", "replace").strip()
+        if decoded:
+            snapshot["name"] = decoded
+
+    temperature = ctypes.c_uint()
+    if hasattr(_nvml_lib, "nvmlDeviceGetTemperature") and _nvml_lib.nvmlDeviceGetTemperature(
+        handle, 0, ctypes.byref(temperature)
+    ) == 0:
+        snapshot["temp_c"] = float(temperature.value)
+
+    power = ctypes.c_uint()
+    if hasattr(_nvml_lib, "nvmlDeviceGetPowerUsage") and _nvml_lib.nvmlDeviceGetPowerUsage(
+        handle, ctypes.byref(power)
+    ) == 0:
+        snapshot["power_w"] = power.value / 1000.0
+
+    clock = ctypes.c_uint()
+    if hasattr(_nvml_lib, "nvmlDeviceGetClockInfo") and _nvml_lib.nvmlDeviceGetClockInfo(
+        handle, 0, ctypes.byref(clock)
+    ) == 0:
+        snapshot["clock_mhz"] = float(clock.value)
+
+    memory = _NvmlMemory()
+    if hasattr(_nvml_lib, "nvmlDeviceGetMemoryInfo") and _nvml_lib.nvmlDeviceGetMemoryInfo(
+        handle, ctypes.byref(memory)
+    ) == 0:
+        snapshot["memory_total_mib"] = memory.total / (1024 * 1024)
+        snapshot["memory_used_mib"] = memory.used / (1024 * 1024)
+
+    reasons = ctypes.c_ulonglong()
+    if (
+        hasattr(_nvml_lib, "nvmlDeviceGetCurrentClocksThrottleReasons")
+        and _nvml_lib.nvmlDeviceGetCurrentClocksThrottleReasons(
+            handle, ctypes.byref(reasons)
+        )
+        == 0
+    ):
+        snapshot["throttle_hex"] = hex(reasons.value)
+        snapshot["throttle"] = decode_throttle(reasons.value)
+
+    return snapshot
+
+
+def _nvidia_smi_utilization() -> float | None:
     proc = run(
         [
             "nvidia-smi",
@@ -86,26 +219,82 @@ def gpu_busy_percent() -> float | None:
         ],
         1.5,
     )
-    if proc.returncode == 0 and proc.stdout.strip():
-        first = proc.stdout.strip().splitlines()
-        value = to_number(first[0]) if first else None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    values = []
+    for line in proc.stdout.strip().splitlines():
+        value = to_number(line)
         if value is not None:
-            return value
+            values.append(value)
+    return max(values) if values else None
 
-    best: tuple[float, float] | None = None
-    for card in glob.glob("/sys/class/drm/card[0-9]*"):
-        if not re.fullmatch(r"card\d+", os.path.basename(card)):
+
+def _card_utilization(card: dict) -> float | None:
+    path = DRM_ROOT / card["card"] / "device" / "gpu_busy_percent"
+    return to_number(read_text(path))
+
+
+def gpu_busy_percent(source: str = "auto") -> float | None:
+    """Return utilization for the GPU the guard should observe.
+
+    With ``auto``, a discrete GPU is authoritative: if one exists but has no
+    readable telemetry, the guard holds instead of silently switching based on
+    the iGPU. Integrated-only systems still use their iGPU.
+    """
+    source = source if source in ("auto", "nvidia", "amd", "intel", "none") else "auto"
+    if source == "none":
+        return None
+
+    cards = drm_cards()
+    nvidia_cards = [card for card in cards if card["vendor"] == "nvidia"]
+    nvidia_present = bool(nvidia_cards) or Path(
+        "/proc/driver/nvidia/version"
+    ).is_file()
+    nvidia_value = None
+    if source == "nvidia" or (source == "auto" and nvidia_present):
+        nvidia_value = nvidia_utilization_nvml()
+        if nvidia_value is None:
+            nvidia_value = _nvidia_smi_utilization()
+
+    if source in ("nvidia", "amd", "intel"):
+        if source == "nvidia":
+            return nvidia_value
+        values = [
+            value
+            for card in cards
+            if card["vendor"] == source
+            for value in [_card_utilization(card)]
+            if value is not None
+        ]
+        return max(values) if values else None
+
+    discrete = [card for card in cards if card["role"] == "discrete"]
+    if discrete:
+        values = []
+        if nvidia_value is not None:
+            values.append(nvidia_value)
+        for card in discrete:
+            if card["vendor"] == "nvidia":
+                continue
+            value = _card_utilization(card)
+            if value is not None:
+                values.append(value)
+        if values:
+            return max(values)
+        # A discrete GPU exists but no source is readable. Do not let iGPU
+        # utilization drive the guard in this hybrid configuration.
+        return None
+
+    values = []
+    if nvidia_value is not None:
+        values.append(nvidia_value)
+    for card in cards:
+        if card["vendor"] == "nvidia":
             continue
-        device = os.path.join(card, "device")
-        if read_text(os.path.join(device, "vendor")) not in ("0x1002", "0x8086"):
-            continue
-        value = to_number(read_text(os.path.join(device, "gpu_busy_percent")))
-        if value is None:
-            continue
-        vram = to_number(read_text(os.path.join(device, "mem_info_vram_total"))) or 0
-        if best is None or vram >= best[0]:
-            best = (vram, value)
-    return best[1] if best else None
+        value = _card_utilization(card)
+        if value is not None:
+            values.append(value)
+    return max(values) if values else None
 
 
 def _sensor_value(pattern: str, text: str) -> float | None:
@@ -145,12 +334,15 @@ def _hwmon_power_w(path: str) -> float | None:
 
 
 def _card_snapshot(card: dict) -> dict:
-    device = Path("/sys/class/drm") / card["card"] / "device"
+    device = DRM_ROOT / card["card"] / "device"
     snapshot = {
         "name": "",
         "vendor": card["vendor"],
         "source": card["driver"] or card["vendor"],
-        "integrated": False,
+        "role": card.get("role", "unknown"),
+        "integrated": bool(card.get("integrated", False)),
+        "boot_vga": bool(card.get("boot_vga", False)),
+        "runtime_status": card.get("runtime_status", ""),
         "util_percent": to_number(read_text(device / "gpu_busy_percent")),
         "power_w": None,
         "clock_mhz": None,
@@ -158,19 +350,15 @@ def _card_snapshot(card: dict) -> dict:
         "edge_c": None,
         "junction_c": None,
         "memory_used_mib": None,
-        "memory_total_mib": card.get("vram_total_mib"),
+        "memory_total_mib": card.get("vram_total_mib")
+        or card.get("lmem_total_mib"),
         "throttle_hex": "0x0",
         "throttle": [],
     }
 
-    uevent = read_text(device / "uevent")
-    pci_id = ""
-    match = re.search(r"^PCI_ID=([0-9A-Fa-f:]+)$", uevent, re.M)
-    if match:
-        pci_id = match.group(1)
-    product = read_text(device / "product_name")
-    if product:
-        snapshot["name"] = product
+    pci_id = card.get("pci_id", "")
+    if card.get("product_name"):
+        snapshot["name"] = card["product_name"]
     elif card["vendor"] == "amd":
         snapshot["name"] = "AMD GPU" + (f" {pci_id}" if pci_id else "")
     elif card["vendor"] == "intel":
@@ -178,13 +366,9 @@ def _card_snapshot(card: dict) -> dict:
     else:
         snapshot["name"] = (card["driver"] or card["vendor"]).title() + " GPU"
 
-    vram_total = card.get("vram_total_mib")
-    if card["vendor"] == "intel":
-        snapshot["integrated"] = True
-    elif vram_total is not None:
-        snapshot["integrated"] = vram_total < 1024
-
     used = to_number(read_text(device / "mem_info_vram_used"))
+    if used is None:
+        used = to_number(read_text(device / "lmem_used_bytes"))
     if used is not None:
         snapshot["memory_used_mib"] = used / (1024 * 1024)
 
@@ -266,9 +450,7 @@ def _cpu_hwmon_snapshot() -> dict:
     return {}
 
 
-def thermal_snapshot() -> dict:
-    out: dict = {}
-
+def _nvidia_smi_telemetry() -> dict:
     proc = run(
         [
             "nvidia-smi",
@@ -278,27 +460,50 @@ def thermal_snapshot() -> dict:
         ],
         2.0,
     )
-    if proc.returncode == 0 and proc.stdout.strip():
-        parts = [part.strip() for part in proc.stdout.strip().splitlines()[0].split(",")]
-        if len(parts) >= 8:
-            try:
-                throttle_hex = int(parts[7], 16)
-            except ValueError:
-                throttle_hex = 0
-            out["gpu"] = {
-                "name": parts[0],
-                "vendor": "nvidia",
-                "source": "nvidia-smi",
-                "integrated": False,
-                "util_percent": to_number(parts[1]),
-                "power_w": to_number(parts[2]),
-                "clock_mhz": to_number(parts[3]),
-                "temp_c": to_number(parts[4]),
-                "memory_used_mib": to_number(parts[5]),
-                "memory_total_mib": to_number(parts[6]),
-                "throttle_hex": parts[7],
-                "throttle": decode_throttle(throttle_hex),
-            }
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return {}
+
+    best: dict = {}
+    for line in proc.stdout.strip().splitlines():
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) < 8:
+            continue
+        try:
+            throttle_hex = int(parts[7], 16)
+        except ValueError:
+            throttle_hex = 0
+        snapshot = {
+            "name": parts[0],
+            "vendor": "nvidia",
+            "source": "nvidia-smi",
+            "role": "discrete",
+            "integrated": False,
+            "boot_vga": False,
+            "runtime_status": "active",
+            "util_percent": to_number(parts[1]),
+            "power_w": to_number(parts[2]),
+            "clock_mhz": to_number(parts[3]),
+            "temp_c": to_number(parts[4]),
+            "memory_used_mib": to_number(parts[5]),
+            "memory_total_mib": to_number(parts[6]),
+            "throttle_hex": parts[7],
+            "throttle": decode_throttle(throttle_hex),
+        }
+        if not best or (snapshot.get("util_percent") or 0) > (
+            best.get("util_percent") or 0
+        ):
+            best = snapshot
+    return best
+
+
+def thermal_snapshot() -> dict:
+    out: dict = {}
+
+    nvidia = _nvidia_smi_telemetry()
+    if not nvidia:
+        nvidia = nvidia_nvml_telemetry()
+    if nvidia:
+        out["gpu"] = nvidia
 
     cards = drm_cards()
     card_snapshots = [_card_snapshot(card) for card in cards]
@@ -306,26 +511,24 @@ def thermal_snapshot() -> dict:
     # AMD APU telemetry is separate from the dGPU the game renders on. The
     # amdgpu power1_input on an APU is SoC PPT including the CPU, so it must
     # stay labelled SoC, never "iGPU power".
-    amd_cards = [
-        snapshot
-        for snapshot in card_snapshots
-        if snapshot["vendor"] == "amd"
-    ]
     integrated = [
         snapshot
-        for snapshot in amd_cards
-        if snapshot["integrated"]
+        for snapshot in card_snapshots
+        if snapshot.get("role") == "integrated"
     ]
     apu = min(
-        integrated or amd_cards,
+        integrated,
         key=lambda snapshot: snapshot.get("memory_total_mib") or 0,
         default=None,
     )
-    if apu and apu.get("integrated"):
+    if apu:
         out["igpu_busy_percent"] = apu.get("util_percent")
         out["igpu_sclk_mhz"] = apu.get("clock_mhz")
-        out["soc_ppt_w"] = apu.get("power_w")
-        out["soc_edge_c"] = apu.get("edge_c")
+        if apu["vendor"] == "amd":
+            out["soc_ppt_w"] = apu.get("power_w")
+            out["soc_edge_c"] = apu.get("edge_c")
+        elif apu.get("temp_c") is not None:
+            out["igpu_temp_c"] = apu.get("temp_c")
 
     if "gpu" not in out:
         usable = [
@@ -336,17 +539,24 @@ def thermal_snapshot() -> dict:
                 for key in ("util_percent", "temp_c", "power_w", "clock_mhz")
             )
         ]
-        # Prefer the discrete card with the most VRAM; on an APU-only system
-        # this falls back to the integrated GPU. A DRM card with no readable
-        # telemetry is not presented as a GPU reading.
-        if usable:
+        discrete_usable = [
+            snapshot for snapshot in usable if snapshot.get("role") == "discrete"
+        ]
+        if discrete_usable:
+            out["gpu"] = max(
+                discrete_usable,
+                key=lambda snapshot: snapshot.get("memory_total_mib") or 0,
+            )
+        elif usable:
+            # Preserve iGPU readings for display, but make it explicit that a
+            # discrete card exists without usable telemetry. The guard does
+            # not use this fallback for hybrid decisions.
             out["gpu"] = max(
                 usable,
-                key=lambda snapshot: (
-                    not snapshot.get("integrated", False),
-                    snapshot.get("memory_total_mib") or 0,
-                ),
+                key=lambda snapshot: snapshot.get("memory_total_mib") or 0,
             )
+            if any(snapshot.get("role") == "discrete" for snapshot in card_snapshots):
+                out["discrete_gpu_unavailable"] = True
 
     out["gpus"] = card_snapshots
 

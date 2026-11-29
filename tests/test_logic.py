@@ -77,6 +77,7 @@ class LogicTests(unittest.TestCase):
                     "cpu_pressure_max": -5,
                     "gpu_busy_min": 999,
                     "adaptive_cool": "yes",
+                    "gpu_source": "nvidia",
                 }
             ),
             encoding="utf-8",
@@ -86,6 +87,7 @@ class LogicTests(unittest.TestCase):
         self.assertEqual(loaded["cpu_pressure_max"], 5)
         self.assertEqual(loaded["gpu_busy_min"], 90)
         self.assertTrue(loaded["adaptive_cool"])
+        self.assertEqual(loaded["gpu_source"], "nvidia")
 
     def test_profiles_without_helper(self) -> None:
         with mock.patch.object(hardware, "helper_status", return_value="absent"):

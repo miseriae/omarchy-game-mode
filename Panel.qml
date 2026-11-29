@@ -167,7 +167,7 @@ Panel {
   readonly property string socValue: {
     var parts = []
     var ppt = current ? (current.soc_ppt_w !== undefined ? current.soc_ppt_w : current.igpu_ppt_w) : undefined
-    var edge = current ? (current.soc_edge_c !== undefined ? current.soc_edge_c : current.igpu_temp_c) : undefined
+    var edge = current ? current.soc_edge_c : undefined
     if (ppt !== undefined && ppt !== null)
       parts.push("PPT " + fmt(ppt, " W"))
     if (edge !== undefined && edge !== null)
@@ -181,6 +181,8 @@ Panel {
       parts.push("busy " + fmt(current.igpu_busy_percent, "%"))
     if (current && current.igpu_sclk_mhz !== undefined && current.igpu_sclk_mhz !== null)
       parts.push(fmt(current.igpu_sclk_mhz, "MHz"))
+    if (current && current.igpu_temp_c !== undefined && current.igpu_temp_c !== null)
+      parts.push(fmt(current.igpu_temp_c, "°C"))
     return parts.length > 0 ? parts.join("  ·  ") : ""
   }
   readonly property bool igpuVisible: igpuValue !== ""

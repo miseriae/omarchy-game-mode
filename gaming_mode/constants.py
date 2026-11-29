@@ -25,6 +25,7 @@ CONFIG_DEFAULTS = {
     "adaptive_cool": False,
     "cpu_pressure_max": 10,
     "gpu_busy_min": 50,
+    "gpu_source": "auto",
     "cool_max_pct": COOL_MAX_PCT,
 }
 AUTO_COOL_UNIT = "gaming-mode-autocool"
