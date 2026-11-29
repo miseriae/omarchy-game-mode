@@ -17,7 +17,8 @@ polkit.addRule(function(action, subject) {
       unit === "gaming-mode-governor@performance.service" ||
       unit === "gaming-mode-cpu-profile@max.service" ||
       unit === "gaming-mode-cpu-profile@governor-powersave.service" ||
-      /^gaming-mode-cpu-profile@(safe|cool|cool([5-8][0-9]|9[0-5]))\.service$/.test(unit)) {
+      /^gaming-mode-cpu-profile@(safe|cool|cool([5-8][0-9]|9[0-5]))\.service$/.test(unit) ||
+      /^gaming-mode-cpu-profile@(governor-(schedutil|ondemand|conservative|performance)|epp-(default|balance-power|balance-performance|power|performance))\.service$/.test(unit)) {
     return polkit.Result.YES;
   }
 });

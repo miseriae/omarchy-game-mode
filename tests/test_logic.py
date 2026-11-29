@@ -156,6 +156,106 @@ class LogicTests(unittest.TestCase):
             }
         )
 
+    def test_restore_profile_uses_captured_governor_and_epp(self) -> None:
+        caps = {
+            "version": 3,
+            "restore_governors": ["powersave", "schedutil"],
+            "restore_epp": True,
+        }
+        with (
+            mock.patch.object(profiles, "profile_helper_available", return_value=True),
+            mock.patch.object(profiles, "helper_capabilities", return_value=caps),
+            mock.patch.object(profiles, "set_cpu_profile", return_value=(True, "")) as setter,
+        ):
+            ok, warning = profiles.restore_governor_profile(
+                "schedutil", "balance_power"
+            )
+        self.assertTrue(ok)
+        self.assertEqual(warning, "")
+        self.assertEqual(
+            setter.call_args_list,
+            [mock.call("governor-schedutil"), mock.call("epp-balance-power")],
+        )
+
+    def test_restore_profile_falls_back_on_old_helper(self) -> None:
+        caps = {"version": 2}
+        with (
+            mock.patch.object(profiles, "profile_helper_available", return_value=True),
+            mock.patch.object(profiles, "helper_capabilities", return_value=caps),
+            mock.patch.object(profiles, "set_cpu_profile", return_value=(True, "")) as setter,
+        ):
+            ok, warning = profiles.restore_governor_profile(
+                "schedutil", "balance_power"
+            )
+        self.assertTrue(ok)
+        self.assertIn("cannot restore EPP", warning)
+        setter.assert_called_once_with("governor-powersave")
+
+    def test_deactivation_restores_baseline_without_ppd(self) -> None:
+        state.save_state(
+            {
+                "active": True,
+                "reasons": ["manual"],
+                "ppd": "",
+                "baseline": "",
+                "governor_baseline": "schedutil",
+                "epp_baseline": "balance_power",
+                "cpu_profile": "auto",
+                "governor_managed": True,
+            }
+        )
+        with (
+            mock.patch.object(lifecycle, "ppd_get", return_value=""),
+            mock.patch.object(lifecycle, "helper_available", return_value=True),
+            mock.patch.object(lifecycle, "governor", return_value="powersave"),
+            mock.patch.object(lifecycle, "epp", return_value="balance_power"),
+            mock.patch.object(lifecycle, "helper_status", return_value="installed"),
+            mock.patch.object(lifecycle, "on_battery", return_value=False),
+            mock.patch.object(
+                lifecycle, "restore_governor_profile", return_value=(True, "")
+            ) as restore,
+            mock.patch.object(lifecycle, "cancel_auto_cool", lambda: None),
+            mock.patch.object(lifecycle, "stop_guard", lambda: None),
+            mock.patch.object(lifecycle, "ipc_refresh", lambda: None),
+        ):
+            rc = lifecycle._deactivate(True, None, quiet=True)
+        self.assertEqual(rc, 0)
+        restore.assert_called_once_with("schedutil", "balance_power")
+        self.assertFalse(state.load_state()["active"])
+
+    def test_deactivation_lets_ppd_restore_epp(self) -> None:
+        state.save_state(
+            {
+                "active": True,
+                "reasons": ["manual"],
+                "ppd": "performance",
+                "baseline": "balanced",
+                "governor_baseline": "schedutil",
+                "epp_baseline": "balance_power",
+                "cpu_profile": "auto",
+                "governor_managed": True,
+            }
+        )
+        with (
+            mock.patch.object(lifecycle, "ppd_get", return_value="performance"),
+            mock.patch.object(lifecycle, "ppd_set", return_value=True) as ppd_set,
+            mock.patch.object(lifecycle, "helper_available", return_value=True),
+            mock.patch.object(lifecycle, "governor", return_value="powersave"),
+            mock.patch.object(lifecycle, "epp", return_value="balance_power"),
+            mock.patch.object(lifecycle, "helper_status", return_value="installed"),
+            mock.patch.object(lifecycle, "on_battery", return_value=False),
+            mock.patch.object(
+                lifecycle, "restore_governor_profile", return_value=(True, "")
+            ) as restore,
+            mock.patch.object(lifecycle, "cancel_auto_cool", lambda: None),
+            mock.patch.object(lifecycle, "stop_guard", lambda: None),
+            mock.patch.object(lifecycle, "ipc_refresh", lambda: None),
+        ):
+            rc = lifecycle._deactivate(True, None, quiet=True)
+        self.assertEqual(rc, 0)
+        ppd_set.assert_called_once_with("balanced")
+        restore.assert_called_once_with("powersave", "")
+
     def test_automatic_safe_restore_from_cool(self) -> None:
         self._active_state("cool")
         with (

@@ -69,16 +69,18 @@ class HardwareTests(unittest.TestCase):
             self.assertEqual(hardware.cpu_profiles(), ["safe", "cool", "max"])
             self.assertFalse(hardware.epp_supported())
 
-    def test_helper_capabilities_v2_from_repo_helper(self) -> None:
+    def test_helper_capabilities_v3_from_repo_helper(self) -> None:
         helper = ROOT / "helper" / "set-cpu-profile"
         with (
             mock.patch.object(hardware, "profile_helper_available", return_value=True),
             mock.patch.object(hardware, "HELPER_PROFILE_SCRIPT", helper),
         ):
             caps = hardware.helper_capabilities()
-        self.assertEqual(caps["version"], 2)
+        self.assertEqual(caps["version"], 3)
         self.assertTrue(caps["cool"])
         self.assertTrue(caps["cool_pct"])
+        self.assertTrue(caps["restore_epp"])
+        self.assertIn("schedutil", caps["restore_governors"])
         self.assertIn("safe", caps["profiles"])
 
     def test_helper_capabilities_legacy_fallback(self) -> None:
@@ -158,6 +160,8 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(saved["ppd"], "")
         self.assertEqual(saved["baseline"], "")
         self.assertEqual(saved["cpu_profile"], "auto")
+        self.assertEqual(saved["governor_baseline"], "powersave")
+        self.assertEqual(saved["epp_baseline"], "balance_performance")
 
     def test_ppd_only_activation(self) -> None:
         for patcher in getattr(self, "_patches", []):

@@ -555,3 +555,16 @@ def helper_cool_pct_available() -> bool:
     if not profile_helper_available():
         return False
     return bool(helper_capabilities().get("cool_pct"))
+
+
+def helper_restore_governors() -> list[str]:
+    if not profile_helper_available():
+        return []
+    value = helper_capabilities().get("restore_governors")
+    return [str(item) for item in value] if isinstance(value, list) else []
+
+
+def helper_restore_epp_available() -> bool:
+    if not profile_helper_available():
+        return False
+    return bool(helper_capabilities().get("restore_epp"))

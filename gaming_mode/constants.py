@@ -16,6 +16,8 @@ COOL_EPP = "power"
 COOL_MAX_PCT = 80
 COOL_MAX_PCT_MIN = 50
 COOL_MAX_PCT_MAX = 95
+RESTORE_GOVERNORS = ("powersave", "schedutil", "ondemand", "conservative", "performance")
+RESTORE_EPP = ("default", "balance_power", "balance_performance", "power", "performance")
 CPU_PROFILES = ("auto", "cool", "max")
 CONFIG_DEFAULTS = {
     "default_cpu_profile": "safe",
@@ -61,6 +63,8 @@ __all__ = [
     "COOL_MAX_PCT",
     "COOL_MAX_PCT_MIN",
     "COOL_MAX_PCT_MAX",
+    "RESTORE_GOVERNORS",
+    "RESTORE_EPP",
     "CPU_PROFILES",
     "CONFIG_DEFAULTS",
     "AUTO_COOL_UNIT",

@@ -16,12 +16,16 @@ if [[ ${1:-} == "--capabilities" ]]; then
   done
   if [[ $epp == true ]]; then epp_json=true; else epp_json=false; fi
   printf '%s\n' \
-    '{"version":2,"profiles":["safe","cool","max","governor-powersave"],"cool":true,"cool_pct":true,"cool_pct_min":50,"cool_pct_max":95,"default_cool_pct":80,"epp":'"$epp_json"'}'
+    '{"version":3,"profiles":["safe","cool","max","governor-powersave","governor-schedutil","governor-ondemand","governor-conservative","governor-performance","epp-default","epp-balance-power","epp-balance-performance","epp-power","epp-performance"],"restore_governors":["powersave","schedutil","ondemand","conservative","performance"],"restore_epp":true,"cool":true,"cool_pct":true,"cool_pct_min":50,"cool_pct_max":95,"default_cool_pct":80,"epp":'"$epp_json"'}'
   exit 0
 fi
 
 profile=${1:-}
 max_pct=100
+set_max=1
+epp_only=0
+governor=""
+epp=""
 case "$profile" in
   safe)
     governor=powersave
@@ -47,7 +51,43 @@ case "$profile" in
     ;;
   governor-powersave)
     governor=powersave
-    epp=
+    ;;
+  governor-schedutil)
+    governor=schedutil
+    ;;
+  governor-ondemand)
+    governor=ondemand
+    ;;
+  governor-conservative)
+    governor=conservative
+    ;;
+  governor-performance)
+    governor=performance
+    ;;
+  epp-default)
+    epp=default
+    set_max=0
+    epp_only=1
+    ;;
+  epp-balance-power)
+    epp=balance_power
+    set_max=0
+    epp_only=1
+    ;;
+  epp-balance-performance)
+    epp=balance_performance
+    set_max=0
+    epp_only=1
+    ;;
+  epp-power)
+    epp=power
+    set_max=0
+    epp_only=1
+    ;;
+  epp-performance)
+    epp=performance
+    set_max=0
+    epp_only=1
     ;;
   *)
     echo "invalid CPU profile: $profile" >&2
@@ -55,23 +95,25 @@ case "$profile" in
     ;;
 esac
 
-shopt -s nullglob
-gov_files=(/sys/devices/system/cpu/cpufreq/policy*/scaling_governor)
-if (( ${#gov_files[@]} == 0 )); then
-  gov_files=(/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor)
-fi
-if (( ${#gov_files[@]} == 0 )); then
-  echo "no CPU scaling_governor files found" >&2
-  exit 1
-fi
-
 failed=0
-for file in "${gov_files[@]}"; do
-  if ! printf '%s\n' "$governor" > "$file" 2>/dev/null; then
-    echo "warning: could not write governor to $file" >&2
-    failed=1
+
+if [[ -n $governor ]]; then
+  gov_files=(/sys/devices/system/cpu/cpufreq/policy*/scaling_governor)
+  if (( ${#gov_files[@]} == 0 )); then
+    gov_files=(/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor)
   fi
-done
+  if (( ${#gov_files[@]} == 0 )); then
+    echo "no CPU scaling_governor files found" >&2
+    exit 1
+  fi
+
+  for file in "${gov_files[@]}"; do
+    if ! printf '%s\n' "$governor" >"$file" 2>/dev/null; then
+      echo "warning: could not write governor to $file" >&2
+      failed=1
+    fi
+  done
+fi
 
 if [[ -n $epp ]]; then
   epp_files=(/sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference)
@@ -79,7 +121,10 @@ if [[ -n $epp ]]; then
     epp_files=(/sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference)
   fi
   if (( ${#epp_files[@]} == 0 )); then
-    echo "warning: no EPP files on this CPU; governor was set, EPP left unchanged" >&2
+    echo "warning: no EPP files on this CPU; EPP left unchanged" >&2
+    if (( epp_only )); then
+      failed=1
+    fi
   else
     unsupported=0
     for file in "${epp_files[@]}"; do
@@ -89,7 +134,7 @@ if [[ -n $epp ]]; then
         unsupported=1
         continue
       fi
-      if ! printf '%s\n' "$epp" > "$file" 2>/dev/null; then
+      if ! printf '%s\n' "$epp" >"$file" 2>/dev/null; then
         echo "warning: could not write EPP to $file" >&2
         failed=1
       fi
@@ -102,22 +147,28 @@ fi
 
 # The cool profile caps the boost clock. safe/max/restore reset the cap to the
 # hardware maximum, so switching profiles is always reversible.
-max_files=(/sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq)
-if (( ${#max_files[@]} == 0 )); then
-  max_files=(/sys/devices/system/cpu/cpu*/cpufreq/scaling_max_freq)
-fi
-for file in "${max_files[@]}"; do
-  dir=${file%/scaling_max_freq}
-  hw=$(cat "$dir/cpuinfo_max_freq" 2>/dev/null || true)
-  if [[ -n $hw ]]; then
-    if ! printf '%s\n' "$(( hw * max_pct / 100 ))" > "$file" 2>/dev/null; then
-      echo "warning: could not write max frequency to $file" >&2
-      failed=1
-    fi
+if (( set_max )); then
+  max_files=(/sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq)
+  if (( ${#max_files[@]} == 0 )); then
+    max_files=(/sys/devices/system/cpu/cpu*/cpufreq/scaling_max_freq)
   fi
-done
+  for file in "${max_files[@]}"; do
+    dir=${file%/scaling_max_freq}
+    hw=$(cat "$dir/cpuinfo_max_freq" 2>/dev/null || true)
+    if [[ -n $hw ]]; then
+      if ! printf '%s\n' "$(( hw * max_pct / 100 ))" >"$file" 2>/dev/null; then
+        echo "warning: could not write max frequency to $file" >&2
+        failed=1
+      fi
+    fi
+  done
+fi
 
-logger -t gaming-mode "CPU profile $profile (governor=$governor epp=${epp:-unchanged} max=${max_pct}%)" 2>/dev/null || true
+if (( set_max )); then
+  logger -t gaming-mode "CPU profile $profile (governor=${governor:-unchanged} epp=${epp:-unchanged} max=${max_pct}%)" 2>/dev/null || true
+else
+  logger -t gaming-mode "CPU profile $profile (governor=${governor:-unchanged} epp=${epp:-unchanged} max=unchanged)" 2>/dev/null || true
+fi
 if (( failed )); then
   echo "CPU profile $profile applied only partially; see warnings above" >&2
   exit 1

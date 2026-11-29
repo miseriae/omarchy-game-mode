@@ -19,6 +19,8 @@ def default_state() -> dict:
         "baseline": "",
         "governor": "",
         "epp": "",
+        "governor_baseline": "",
+        "epp_baseline": "",
         "battery": False,
         "cpu_profile": "auto",
         "cool_max_pct": 0,
@@ -103,6 +105,8 @@ def load_state() -> dict:
     state["battery"] = bool(state.get("battery"))
     state["governor_managed"] = bool(state.get("governor_managed"))
     state["epp_managed"] = bool(state.get("epp_managed"))
+    state["governor_baseline"] = str(state.get("governor_baseline") or "")
+    state["epp_baseline"] = str(state.get("epp_baseline") or "")
     state["boot_id"] = str(state.get("boot_id") or "")
     return state
 

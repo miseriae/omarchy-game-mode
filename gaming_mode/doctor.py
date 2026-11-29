@@ -195,6 +195,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             detail += "; COOL percentage)" if helper_cool_pct_available() else "; COOL fixed at 80%)"
         else:
             detail += "; safe/max; COOL unavailable)"
+        if caps.get("restore_epp"):
+            detail += "; restore profiles"
         _doctor_line(lines, "ok", detail)
         if config["default_cpu_profile"] == "cool" and not helper_cool_available():
             _doctor_line(

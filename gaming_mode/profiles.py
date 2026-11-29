@@ -9,11 +9,14 @@ from .constants import (
     COOL_MAX_PCT_MAX,
     DESIRED_GOVERNOR,
     GUARD_UNIT,
+    RESTORE_EPP,
+    RESTORE_GOVERNORS,
 )
 from .config import load_config
 from .hardware import (
     epp,
     governor,
+    helper_capabilities,
     helper_cool_available,
     helper_cool_pct_available,
     helper_status,
@@ -46,6 +49,10 @@ def set_cpu_profile(profile: str) -> tuple[bool, str]:
     valid = profile in ("safe", "max", "governor-powersave") or bool(
         re.fullmatch(r"cool(?:[5-8][0-9]|9[0-5])?", profile)
     )
+    if profile.startswith("governor-"):
+        valid = profile.removeprefix("governor-") in RESTORE_GOVERNORS
+    elif profile.startswith("epp-"):
+        valid = profile.removeprefix("epp-").replace("-", "_") in RESTORE_EPP
     if not valid:
         return False, f"invalid CPU profile: {profile}"
     if not profile_helper_available():
@@ -101,11 +108,50 @@ def apply_cool_profile(pct: int = COOL_MAX_PCT) -> tuple[bool, str, int]:
     return ok, error, effective
 
 
-def restore_governor_profile() -> tuple[bool, str]:
+def restore_governor_profile(
+    governor_baseline: str = "", epp_baseline: str = ""
+) -> tuple[bool, str]:
     if profile_helper_available():
-        return set_cpu_profile("governor-powersave")
+        caps = helper_capabilities()
+        restore_governors = caps.get("restore_governors")
+        if not isinstance(restore_governors, list):
+            restore_governors = []
+        restore_epp = bool(caps.get("restore_epp"))
+
+        governor = (
+            governor_baseline
+            if restore_governors and governor_baseline in restore_governors
+            else DESIRED_GOVERNOR
+        )
+        profile = (
+            "governor-powersave"
+            if governor == "powersave"
+            else f"governor-{governor}"
+        )
+        ok, error = set_cpu_profile(profile)
+        if not ok:
+            return False, error
+
+        warning = ""
+        if epp_baseline:
+            if restore_epp and epp_baseline in RESTORE_EPP:
+                epp_profile = "epp-" + epp_baseline.replace("_", "-")
+                ok, error = set_cpu_profile(epp_profile)
+                if not ok:
+                    return False, error
+            elif not restore_epp:
+                warning = (
+                    "installed helper cannot restore EPP baseline %s"
+                    % epp_baseline
+                )
+            else:
+                warning = "unsupported EPP baseline %s" % epp_baseline
+        return True, warning
+
     if legacy_helper_available():
-        return set_governor(DESIRED_GOVERNOR)
+        ok, error = set_governor(DESIRED_GOVERNOR)
+        warning = "legacy helper cannot restore EPP baseline" if ok and epp_baseline else ""
+        return (ok, warning if ok else error)
     return False, "CPU helper is not installed"
 
 

@@ -130,6 +130,8 @@ def _activate(reason: str, allow_battery: bool) -> int:
             print(f"Game mode already active; added reason: {reason}.")
             return 0
 
+        baseline_governor = governor()
+        baseline_epp = epp()
         baseline = ppd_get()
         config = load_config()
         profiles = cpu_profiles()
@@ -225,6 +227,8 @@ def _activate(reason: str, allow_battery: bool) -> int:
                 "baseline": baseline if ppd_active else "",
                 "governor": current_governor,
                 "epp": current_epp,
+                "governor_baseline": baseline_governor,
+                "epp_baseline": baseline_epp,
                 "battery": battery,
                 "cpu_profile": (
                     "cool" if profile == "cool" else ("max" if profile == "max" else "auto")
@@ -337,6 +341,8 @@ def _deactivate(force: bool, reason: str | None, quiet: bool = False) -> int:
 
         actual = ppd_get()
         baseline = state.get("baseline") or ""
+        baseline_governor = state.get("governor_baseline") or ""
+        baseline_epp = state.get("epp_baseline") or ""
         if actual == "performance" and baseline:
             if not ppd_set(baseline):
                 log().warning("failed to restore PPD baseline %s", baseline)
@@ -352,9 +358,21 @@ def _deactivate(force: bool, reason: str | None, quiet: bool = False) -> int:
             or state.get("epp_managed")
             or state.get("cpu_profile") in ("cool", "max")
             or (helper_available() and "performance" in governors())
+            or (
+                helper_available()
+                and (state.get("governor_baseline") or state.get("epp_baseline"))
+            )
         ):
             if helper_available():
-                ok, error = restore_governor_profile()
+                restore_governor = (
+                    DESIRED_GOVERNOR if actual else (baseline_governor or DESIRED_GOVERNOR)
+                )
+                restore_epp = "" if actual else baseline_epp
+                ok, error = restore_governor_profile(
+                    restore_governor, restore_epp
+                )
+                if error:
+                    log().warning("CPU restore: %s", error)
                 if not ok:
                     log().warning("could not restore governor profile: %s", error)
             else:
@@ -378,6 +396,8 @@ def _deactivate(force: bool, reason: str | None, quiet: bool = False) -> int:
                 "helper": helper_status(),
                 "governor_managed": False,
                 "epp_managed": False,
+                "governor_baseline": "",
+                "epp_baseline": "",
             }
         )
         save_state(state)
