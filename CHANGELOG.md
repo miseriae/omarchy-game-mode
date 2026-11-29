@@ -22,7 +22,7 @@
 - Fixed the `status` PPD detail when only a baseline is known, and translated
   the remaining panel/bar status strings. `scripts/check.sh` now verifies that
   every `strings.t(...)` key exists in `i18n/en.json`.
-- Added installer, uninstaller, and boot-aware recovery tests (39 total).
+- Added installer, uninstaller, and boot-aware recovery tests (40 total).
 
 ## 0.7.1 — 2026-11-29
 

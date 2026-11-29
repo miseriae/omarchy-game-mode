@@ -227,6 +227,7 @@ class LogicTests(unittest.TestCase):
     def test_uninstall_helper_turns_off_active_session_first(self) -> None:
         self._active_state("auto")
         with (
+            mock.patch.object(cli.sys.stdout, "isatty", return_value=True),
             mock.patch.object(cli, "_deactivate", return_value=0) as deactivate,
             mock.patch.object(cli, "stop_guard") as stop,
             mock.patch.object(cli, "cancel_auto_cool") as cancel,
@@ -241,6 +242,7 @@ class LogicTests(unittest.TestCase):
 
     def test_uninstall_helper_stops_guard_when_inactive(self) -> None:
         with (
+            mock.patch.object(cli.sys.stdout, "isatty", return_value=True),
             mock.patch.object(cli, "_deactivate") as deactivate,
             mock.patch.object(cli, "stop_guard") as stop,
             mock.patch.object(cli, "cancel_auto_cool") as cancel,
@@ -251,6 +253,17 @@ class LogicTests(unittest.TestCase):
         deactivate.assert_not_called()
         stop.assert_called_once_with()
         cancel.assert_called_once_with()
+
+    def test_uninstall_helper_does_not_change_state_without_terminal(self) -> None:
+        with (
+            mock.patch.object(cli.sys.stdout, "isatty", return_value=False),
+            mock.patch.object(cli, "_deactivate") as deactivate,
+            mock.patch.object(cli, "_run_sudo_script", return_value=1) as run_sudo,
+        ):
+            rc = cli.cmd_uninstall_helper(None)
+        self.assertEqual(rc, 1)
+        deactivate.assert_not_called()
+        run_sudo.assert_called_once_with("uninstall.sh")
 
     def test_automatic_does_not_override_max(self) -> None:
         self._active_state("max")

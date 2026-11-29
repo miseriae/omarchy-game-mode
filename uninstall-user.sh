@@ -47,8 +47,10 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 
 # Stop game mode first so PPD/governor state is restored while the helper and
-# CLI are still available.
-if [[ -x $bin_dir/gaming-mode ]]; then
+# CLI are still available. Only run the link if it resolves to this plugin.
+cli_target=$(readlink -f "$cli" 2>/dev/null || true)
+linked_target=$(readlink -f "$bin_dir/gaming-mode" 2>/dev/null || true)
+if [[ -L $bin_dir/gaming-mode && -n $cli_target && $linked_target == "$cli_target" ]]; then
   "$bin_dir/gaming-mode" off --force || true
 fi
 

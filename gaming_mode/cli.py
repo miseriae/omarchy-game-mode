@@ -73,6 +73,12 @@ def cmd_install_helper(args: argparse.Namespace) -> int:
 
 
 def cmd_uninstall_helper(args: argparse.Namespace) -> int:
+    # Do not change the session if the privileged script cannot run (missing
+    # helper or no terminal for sudo).
+    script = plugin_root() / "helper" / "uninstall.sh"
+    if not script.is_file() or not sys.stdout.isatty():
+        return _run_sudo_script("uninstall.sh")
+
     # Restore the session before the helper disappears. Otherwise an active
     # guard keeps trying to repair a profile that no longer exists.
     state = load_state()
