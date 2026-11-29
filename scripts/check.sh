@@ -34,7 +34,15 @@ print("ok   python syntax and version %s" % match.group(1))
 PY
 
 python3 -m json.tool manifest.json >/dev/null
-ok "manifest.json is valid JSON"
+for file in i18n/*.json; do
+  python3 -m json.tool "$file" >/dev/null
+done
+ok "manifest and i18n JSON are valid"
+
+if [[ -x helper/set-cpu-profile ]]; then
+  helper/set-cpu-profile --capabilities | python3 -m json.tool >/dev/null
+  ok "helper capability JSON"
+fi
 
 python3 -m unittest discover -s tests -v
 ok "unit tests"

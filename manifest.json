@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.miseriae.game-mode",
   "name": "Game Mode",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "author": "miseriae",
   "license": "MIT",
-  "description": "A reversible game-mode toggle for the Omarchy bar: PPD performance, capability-aware CPU profiles, live thermal/status panel, and an optional adaptive COOL guard.",
+  "description": "A reversible game-mode toggle for the Omarchy bar: optional PPD performance, capability-aware CPU profiles, live thermal/status panel, and an adaptive COOL guard.",
   "kinds": [
     "bar-widget"
   ],

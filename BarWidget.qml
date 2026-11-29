@@ -17,6 +17,11 @@ BarWidget {
   id: root
   moduleName: "io.github.miseriae.game-mode"
 
+  Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+  }
+
   readonly property string iconGlyph: String(setting("icon", "󰊗"))
   readonly property real iconScale: {
     var value = parseFloat(setting("iconScale", 1.33))
@@ -77,24 +82,24 @@ BarWidget {
   readonly property string tooltipText: {
     var parts = []
     if (active) {
-      parts.push("Game Mode: on")
-      if (autoActive) parts.push("auto: gamemode")
-      if (manualActive) parts.push("manual")
+      parts.push(strings.t("bar.game_on"))
+      if (autoActive) parts.push(strings.t("bar.auto_gamemode"))
+      if (manualActive) parts.push(strings.t("bar.manual"))
     } else {
-      parts.push("Game Mode: off")
+      parts.push(strings.t("bar.game_off"))
     }
-    if (state.ppd !== "") parts.push("PPD " + state.ppd)
-    if (state.governor !== "") parts.push("governor " + state.governor)
+    if (state.ppd !== "") parts.push(strings.t("bar.ppd") + " " + state.ppd)
+    if (state.governor !== "") parts.push(strings.t("bar.governor") + " " + state.governor)
     if (governorWarning) parts.push("governor warning")
     if (eppWarning) parts.push("EPP warning")
-    if (active && state.helper === "legacy") parts.push("CPU helper outdated")
-    if (active && state.helper === "absent") parts.push("CPU helper absent")
-    if (cpuMax) parts.push("MAX CPU")
-    if (cpuCool) parts.push("COOL CPU" + (state.cool_max_pct > 0 ? " " + state.cool_max_pct + "%" : ""))
-    if (onBattery) parts.push("battery")
-    if (busy) parts.push("working…")
-    if (lastError !== "" && !busy) parts.push("error")
-    parts.push("left: toggle · right: panel")
+    if (active && state.helper === "legacy") parts.push(strings.t("bar.cpu_helper_outdated"))
+    if (active && state.helper === "absent") parts.push(strings.t("bar.cpu_helper_absent"))
+    if (cpuMax) parts.push(strings.t("bar.max_cpu"))
+    if (cpuCool) parts.push(strings.t("bar.cool_cpu") + (state.cool_max_pct > 0 ? " " + state.cool_max_pct + "%" : ""))
+    if (onBattery) parts.push(strings.t("bar.battery"))
+    if (busy) parts.push(strings.t("bar.working"))
+    if (lastError !== "" && !busy) parts.push(strings.t("bar.error"))
+    parts.push(strings.t("bar.hint"))
     return parts.join(" · ")
   }
 

@@ -19,6 +19,11 @@ Panel {
   property var hostWidget: null
   readonly property var barIdentity: hostWidget || root
 
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+  }
+
   property var thermal: ({})
   property bool thermalBusy: false
   property string thermalError: ""
@@ -105,6 +110,7 @@ Panel {
 
   readonly property string profileValue: {
     if (!current) return "?"
+    if (current.ppd_available === false && !current.ppd) return strings.t("panel.unavailable")
     var ppd = current.ppd || "?"
     var baseline = current.baseline || ""
     if (!active || baseline === "" || ppd === baseline)
@@ -117,7 +123,7 @@ Panel {
   readonly property bool governorOk: current ? current.governor_ok !== false : true
   readonly property bool eppOk: current ? current.epp_ok !== false : true
   readonly property bool ppdOk: current ? current.ppd_ok !== false : true
-  readonly property string reasonsValue: reasons.length > 0 ? reasons.join(", ") : "none"
+  readonly property string reasonsValue: reasons.length > 0 ? reasons.join(", ") : strings.t("panel.none")
   readonly property string cpuProfileValue: {
     if (!current) return "?"
     var profile = current.cpu_profile || "auto"
@@ -128,13 +134,13 @@ Panel {
       text += "  ·  helper " + helperMode
     return text
   }
-  readonly property string batteryValue: onBattery ? "on battery" : "AC"
+  readonly property string batteryValue: onBattery ? strings.t("panel.on_battery") : strings.t("panel.ac")
   readonly property string windowTitle: windowInfo && windowInfo.title
     ? windowInfo.title
-    : "No active fullscreen window"
+    : strings.t("panel.no_window")
   readonly property string windowClass: windowInfo && windowInfo.class ? windowInfo.class : ""
 
-  readonly property string gpuName: gpu && gpu.name ? gpu.name : "No GPU telemetry"
+  readonly property string gpuName: gpu && gpu.name ? gpu.name : strings.t("panel.no_gpu")
   readonly property string gpuLoad: gpu
     ? (fmt(gpu.util_percent, "%") + "  ·  " + fmt(gpu.temp_c, "°C") + "  ·  "
        + fmt(gpu.power_w, "W") + "  ·  " + fmt(gpu.clock_mhz, "MHz"))
@@ -144,7 +150,7 @@ Panel {
         ? gpu.throttle.join(", ")
         : (gpu.throttle_hex && gpu.throttle_hex !== "0x0" && gpu.throttle_hex !== "0x0000000000000000"
             ? "raw " + gpu.throttle_hex
-            : "none"))
+            : strings.t("panel.none")))
     : "?"
   readonly property string cpuValue: {
     if (!cpu) return "?"
@@ -178,10 +184,10 @@ Panel {
   readonly property bool igpuVisible: igpuValue !== ""
 
   readonly property string primaryLabel: {
-    if (!active) return onBattery ? "Enable game mode on battery…" : "Enable game mode"
-    if (manualActive) return "Disable manual game mode"
-    if (autoActive) return "Auto GameMode active"
-    return "Disable game mode"
+    if (!active) return onBattery ? strings.t("panel.enable_on_battery") : strings.t("panel.enable_game_mode")
+    if (manualActive) return strings.t("panel.disable_manual")
+    if (autoActive) return strings.t("panel.auto_active")
+    return strings.t("panel.disable_game_mode")
   }
   readonly property bool primaryVisible: !active || manualActive
   readonly property bool primaryEnabled: !busy && primaryVisible && !(active && !manualActive)
@@ -369,7 +375,7 @@ Panel {
 
               Text {
                 textFormat: Text.PlainText
-                text: "GAME MODE"
+                text: strings.t("panel.title")
                 color: root.fg
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.title
@@ -379,7 +385,7 @@ Panel {
 
             Text {
               textFormat: Text.PlainText
-              text: root.active ? "ON  ·  " + root.reasonsValue : "OFF"
+              text: root.active ? strings.t("panel.on") + "  ·  " + root.reasonsValue : strings.t("panel.off")
               color: root.active ? (root.cpuMax ? root.urgent : root.fg) : root.muted
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
@@ -391,7 +397,7 @@ Panel {
             textFormat: Text.PlainText
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            text: root.cpuMax ? "MAX CPU" : (root.cpuCool ? "COOL CPU" : (root.onBattery ? "BATTERY" : "AC"))
+            text: root.cpuMax ? strings.t("panel.max_cpu") : (root.cpuCool ? strings.t("panel.cool_cpu") : (root.onBattery ? strings.t("panel.battery") : strings.t("panel.ac")))
             color: root.cpuMax ? root.urgent : (root.cpuCool ? root.fg : root.muted)
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
@@ -400,15 +406,15 @@ Panel {
         }
 
         // ---------- Power state ----------
-        InfoPair { label: "Profile"; value: root.profileValue }
-        InfoPair { label: "Governor"; value: root.governorValue }
-        InfoPair { label: "Reasons"; value: root.reasonsValue }
-        InfoPair { label: "CPU profile"; value: root.cpuProfileValue }
-        InfoPair { label: "Default CPU"; value: root.defaultCpuProfile }
-        InfoPair { label: "COOL cap"; value: root.coolMaxValue; visible: root.canCool && !root.cpuCool }
-        InfoPair { label: "Auto COOL"; value: root.autoCoolValue }
-        InfoPair { label: "Adaptive COOL"; value: root.adaptiveValue }
-        InfoPair { label: "Battery"; value: root.batteryValue }
+        InfoPair { label: strings.t("panel.profile"); value: root.profileValue }
+        InfoPair { label: strings.t("panel.governor"); value: root.governorValue }
+        InfoPair { label: strings.t("panel.reasons"); value: root.reasonsValue }
+        InfoPair { label: strings.t("panel.cpu_profile"); value: root.cpuProfileValue }
+        InfoPair { label: strings.t("panel.default_cpu"); value: root.defaultCpuProfile }
+        InfoPair { label: strings.t("panel.cool_cap"); value: root.coolMaxValue; visible: root.canCool && !root.cpuCool }
+        InfoPair { label: strings.t("panel.auto_cool"); value: root.autoCoolValue }
+        InfoPair { label: strings.t("panel.adaptive_cool"); value: root.adaptiveValue }
+        InfoPair { label: strings.t("panel.battery_label"); value: root.batteryValue }
 
         Text {
           textFormat: Text.PlainText
@@ -441,7 +447,7 @@ Panel {
           width: parent.width
           visible: root.active && (!root.governorOk || !root.eppOk || (root.cpuCool && (!root.coolOk || !root.coolSupported))) && root.helperInstalled && (!root.cpuCool || root.coolSupported)
           enabled: !root.busy
-          text: root.cpuCool ? "Reapply COOL CPU profile" : (root.cpuMax ? "Reapply MAX CPU profile" : "Reapply safe CPU profile")
+          text: root.cpuCool ? strings.t("panel.reapply_cool") : (root.cpuMax ? strings.t("panel.reapply_max") : strings.t("panel.reapply_safe"))
           foreground: root.fg
           fontFamily: root.fontFamily
           fontSize: Style.font.bodySmall
@@ -506,7 +512,7 @@ Panel {
 
             Button {
               width: (parent.width - parent.spacing) / 2
-              text: "Cancel"
+              text: strings.t("panel.cancel")
               foreground: root.fg
               fontFamily: root.fontFamily
               fontSize: Style.font.bodySmall
@@ -516,7 +522,7 @@ Panel {
 
             Button {
               width: (parent.width - parent.spacing) / 2
-              text: "Enable anyway"
+              text: strings.t("panel.enable_anyway")
               foreground: root.urgent
               fontFamily: root.fontFamily
               fontSize: Style.font.bodySmall
@@ -531,7 +537,7 @@ Panel {
           width: parent.width
           visible: root.active
           enabled: !root.busy
-          text: "Force off (also ends auto GameMode)"
+          text: strings.t("panel.force_off_action")
           foreground: root.fg
           fontFamily: root.fontFamily
           fontSize: Style.font.bodySmall
@@ -560,7 +566,7 @@ Panel {
 
             Button {
               width: (parent.width - parent.spacing) / 2
-              text: "Cancel"
+              text: strings.t("panel.cancel")
               foreground: root.fg
               fontFamily: root.fontFamily
               fontSize: Style.font.bodySmall
@@ -570,7 +576,7 @@ Panel {
 
             Button {
               width: (parent.width - parent.spacing) / 2
-              text: "Force off"
+              text: strings.t("panel.force_off")
               foreground: root.urgent
               fontFamily: root.fontFamily
               fontSize: Style.font.bodySmall
@@ -582,7 +588,7 @@ Panel {
 
         // ---------- Thermal snapshot ----------
         PanelSectionHeader {
-          text: "THERMALS"
+          text: strings.t("panel.thermals")
           foreground: root.fg
           fontFamily: root.fontFamily
         }
@@ -591,7 +597,7 @@ Panel {
           textFormat: Text.PlainText
           visible: root.thermalBusy
           width: parent.width
-          text: "Reading GPU/CPU…"
+          text: strings.t("panel.reading_gpu_cpu")
           color: root.muted
           font.family: root.fontFamily
           font.pixelSize: Style.font.bodySmall
@@ -608,14 +614,14 @@ Panel {
           font.pixelSize: Style.font.bodySmall
         }
 
-        InfoPair { label: "GPU"; value: root.gpuName }
-        InfoPair { label: "GPU load"; value: root.gpuLoad }
-        InfoPair { label: "Throttle"; value: root.gpuThrottle }
-        InfoPair { label: "CPU"; value: root.cpuValue }
-        InfoPair { label: "Fans"; value: root.fansValue }
-        InfoPair { label: "SoC"; value: root.socValue; visible: root.socVisible }
-        InfoPair { label: "iGPU"; value: root.igpuValue; visible: root.igpuVisible }
-        InfoPair { label: "Window"; value: root.windowTitle + (root.windowClass !== "" ? "  (" + root.windowClass + ")" : "") }
+        InfoPair { label: strings.t("panel.gpu"); value: root.gpuName }
+        InfoPair { label: strings.t("panel.gpu_load"); value: root.gpuLoad }
+        InfoPair { label: strings.t("panel.throttle"); value: root.gpuThrottle }
+        InfoPair { label: strings.t("panel.cpu"); value: root.cpuValue }
+        InfoPair { label: strings.t("panel.fans"); value: root.fansValue }
+        InfoPair { label: strings.t("panel.soc"); value: root.socValue; visible: root.socVisible }
+        InfoPair { label: strings.t("panel.igpu"); value: root.igpuValue; visible: root.igpuVisible }
+        InfoPair { label: strings.t("panel.window"); value: root.windowTitle + (root.windowClass !== "" ? "  (" + root.windowClass + ")" : "") }
 
         Text {
           textFormat: Text.PlainText
@@ -631,7 +637,7 @@ Panel {
         Button {
           width: parent.width
           enabled: !root.thermalBusy
-          text: root.thermalBusy ? "Reading…" : "Refresh"
+          text: root.thermalBusy ? strings.t("panel.reading") : strings.t("panel.refresh")
           foreground: root.fg
           fontFamily: root.fontFamily
           fontSize: Style.font.bodySmall
@@ -641,7 +647,7 @@ Panel {
 
         // ---------- Advanced CPU override ----------
         PanelSectionHeader {
-          text: "ADVANCED"
+          text: strings.t("panel.advanced")
           foreground: root.fg
           fontFamily: root.fontFamily
           visible: root.showAdvanced
@@ -651,7 +657,7 @@ Panel {
           width: parent.width
           visible: root.showAdvanced && !root.cpuMax
           enabled: !root.busy
-          text: root.advancedExpanded ? "Hide CPU override" : "CPU override (advanced)"
+          text: root.advancedExpanded ? strings.t("panel.hide_cpu_override") : strings.t("panel.cpu_override")
           foreground: root.fg
           fontFamily: root.fontFamily
           fontSize: Style.font.bodySmall
@@ -704,7 +710,7 @@ Panel {
             width: parent.width
             visible: root.helperInstalled && root.cpuCool
             enabled: !root.busy
-            text: "Disable COOL CPU"
+            text: strings.t("panel.disable_cool")
             foreground: root.fg
             fontFamily: root.fontFamily
             fontSize: Style.font.bodySmall
@@ -727,7 +733,7 @@ Panel {
             width: parent.width
             visible: root.helperInstalled && root.coolSupported && !root.cpuCool && !root.cpuMax && !root.cpuConfirm
             enabled: !root.busy
-            text: "Enable COOL CPU"
+            text: strings.t("panel.enable_cool")
             foreground: root.fg
             fontFamily: root.fontFamily
             fontSize: Style.font.bodySmall
@@ -785,7 +791,7 @@ Panel {
             width: parent.width
             visible: root.helperInstalled && root.canCool && !root.cpuCool
             enabled: !root.busy
-            text: root.defaultCpuProfile === "safe" ? "Use COOL by default" : "Use safe by default"
+            text: root.defaultCpuProfile === "safe" ? strings.t("panel.use_cool_default") : strings.t("panel.use_safe_default")
             foreground: root.fg
             fontFamily: root.fontFamily
             fontSize: Style.font.bodySmall
@@ -797,7 +803,7 @@ Panel {
             width: parent.width
             visible: root.helperInstalled && root.canCool
             enabled: !root.busy
-            text: root.autoCoolDelay > 0 ? "Disable auto COOL" : "Enable auto COOL (45s)"
+            text: root.autoCoolDelay > 0 ? strings.t("panel.disable_auto") : strings.t("panel.enable_auto")
             foreground: root.fg
             fontFamily: root.fontFamily
             fontSize: Style.font.bodySmall
@@ -820,7 +826,7 @@ Panel {
             width: parent.width
             visible: root.helperInstalled && root.canCool
             enabled: !root.busy
-            text: root.adaptiveCool ? "Disable adaptive COOL" : "Enable adaptive COOL"
+            text: root.adaptiveCool ? strings.t("panel.disable_adaptive") : strings.t("panel.enable_adaptive")
             foreground: root.fg
             fontFamily: root.fontFamily
             fontSize: Style.font.bodySmall
@@ -843,7 +849,7 @@ Panel {
             width: parent.width
             visible: root.helperInstalled && root.cpuMax
             enabled: !root.busy
-            text: "Disable MAX CPU"
+            text: strings.t("panel.disable_max")
             foreground: root.fg
             fontFamily: root.fontFamily
             fontSize: Style.font.bodySmall
@@ -866,7 +872,7 @@ Panel {
             width: parent.width
             visible: root.helperInstalled && root.canMax && !root.cpuMax && !root.cpuConfirm
             enabled: !root.busy
-            text: "Enable MAX CPU…"
+            text: strings.t("panel.enable_max")
             foreground: root.fg
             fontFamily: root.fontFamily
             fontSize: Style.font.bodySmall
@@ -896,7 +902,7 @@ Panel {
 
               Button {
                 width: (parent.width - parent.spacing) / 2
-                text: "Cancel"
+                text: strings.t("panel.cancel")
                 foreground: root.fg
                 fontFamily: root.fontFamily
                 fontSize: Style.font.bodySmall
@@ -906,7 +912,7 @@ Panel {
 
               Button {
                 width: (parent.width - parent.spacing) / 2
-                text: "Enable anyway"
+                text: strings.t("panel.enable_anyway")
                 foreground: root.urgent
                 fontFamily: root.fontFamily
                 fontSize: Style.font.bodySmall

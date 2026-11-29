@@ -5,6 +5,21 @@
 # Installed to /usr/local/lib/gaming-mode/set-cpu-profile by install.sh.
 set -euo pipefail
 
+shopt -s nullglob
+
+if [[ ${1:-} == "--capabilities" ]]; then
+  epp=false
+  for file in \
+    /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference \
+    /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do
+    [[ -e $file ]] && { epp=true; break; }
+  done
+  if [[ $epp == true ]]; then epp_json=true; else epp_json=false; fi
+  printf '%s\n' \
+    '{"version":2,"profiles":["safe","cool","max","governor-powersave"],"cool":true,"cool_pct":true,"cool_pct_min":50,"cool_pct_max":95,"default_cool_pct":80,"epp":'"$epp_json"'}'
+  exit 0
+fi
+
 profile=${1:-}
 max_pct=100
 case "$profile" in

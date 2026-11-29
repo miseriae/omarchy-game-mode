@@ -2,6 +2,21 @@
 
 <!-- SPDX-License-Identifier: MIT -->
 
+## 0.7.0 — 2026-11-29
+
+- Made PPD optional. Game Mode now activates with PPD, with the CPU helper, or
+  with both; it refuses safely only when neither control is available.
+- Added the helper `--capabilities` contract (version 2) with a backward-
+  compatible fallback for older helpers.
+- Added a `doctor` warning for the Omarchy 4.5 Agents refresh burst when many
+  unused providers share the default 900-second interval.
+- Added English translation scaffolding via `i18n/en.json` and
+  `Commons.Translations`.
+- Added mocked hardware fixtures for Intel/AMD/no-EPP/no-PPD/no-helper and
+  Agents configuration paths.
+- Updated requirements and troubleshooting for PPD-less systems and the
+  Omarchy Agents issue.
+
 ## 0.6.2 — 2026-11-28
 
 - Clarified the off-state panel: the PPD baseline is no longer repeated when it

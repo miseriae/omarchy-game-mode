@@ -12,10 +12,14 @@ and GameMode capabilities instead of assuming that hardware is present.
 
 The default game-mode profile is:
 
-- PPD profile **performance** (platform profile, fans)
+- PPD profile **performance** (platform profile, fans), when PPD is available
 - CPU governor **powersave** (the load-scaling governor), when available
 - EPP **balance_performance** from the safe CPU profile, when EPP is exposed
 - CPU profile **auto** (no all-core frequency pinning)
+
+PPD is optional. If it is not installed, Game Mode can still apply the CPU
+profile through the helper. At least one of PPD or the CPU helper must be
+present; otherwise the CLI refuses to activate and explains why.
 
 On `amd-pstate-epp`, `powersave` + EPP `balance_performance` removes the
 all-core frequency pin but still lets the active threads boost. EPP remains the
@@ -56,6 +60,13 @@ reversible. The default cap is about 4.25 GHz on the 7940HX.
 - Capability detection: AMD/Intel/other CPU, EPP availability, available
   governors, NVIDIA/AMD/Intel GPU telemetry, ASUS tools, and GameMode. The
   panel hides profiles that the machine or helper cannot apply.
+- Optional PPD: CPU-only operation works when PPD is missing; PPD-only
+  operation works when the root helper is not installed.
+- `gaming-mode doctor` warns about the Omarchy 4.5 Agents refresh burst when
+  many unused providers are enabled.
+- Main panel labels and buttons use `Commons.Translations` with English
+  catalogs in `i18n/en.json`; additional language catalogs can be added
+  without changing the panel code.
 - Event-driven updates: the service writes state and pushes an Omarchy shell
   IPC refresh. The bar does not poll `nvidia-smi`; thermal data is read only
   when the panel opens.
@@ -81,8 +92,9 @@ power measurement.
 
 - Omarchy Quattro (Hyprland + Omarchy shell)
 - Python 3 (the user-level service)
-- `power-profiles-daemon` (PPD)
 - A systemd user session and `polkit`
+- `power-profiles-daemon` (PPD) — optional; when absent, Game Mode can still
+  apply the CPU profile through the helper
 - A CPU with a `powersave` governor for the safe/COOL profiles; EPP is used
   when exposed. Intel `intel_pstate`, AMD `amd-pstate-epp`, and
   `acpi-cpufreq` are detected. Profiles that the CPU or helper cannot apply are
@@ -93,10 +105,10 @@ power measurement.
 - AMD `amdgpu` or Intel `i915`/`xe` hwmon — optional, for non-NVIDIA telemetry
 - `lm_sensors` — optional, for CPU/fan telemetry
 - The narrow root CPU helper — required for the safe/COOL/MAX profiles;
-  installed explicitly by the user
+  installed explicitly by the user. PPD-only operation is supported without it.
 
-The service uses `busctl`/`powerprofilesctl`, `hyprctl`, `systemctl`, and
-`notify-send`, all standard on Omarchy.
+The service uses `busctl`/`powerprofilesctl` when present, `hyprctl`,
+`systemctl`, and `notify-send`, all standard on Omarchy.
 
 ## Layout
 
@@ -104,6 +116,7 @@ The service uses `busctl`/`powerprofilesctl`, `hyprctl`, `systemctl`, and
 manifest.json                     Omarchy plugin manifest
 BarWidget.qml                     bar icon + panel host
 Panel.qml                         status panel
+i18n/en.json                      translatable UI strings
 bin/gaming-mode                   user-level CLI/service
 install-user.sh                   links the CLI, writes config, installs the
                                   login recovery and adaptive-guard user units
@@ -120,6 +133,7 @@ helper/
   uninstall.sh
 scripts/check.sh                  local/CI validation
 tests/test_logic.py               pure-logic tests
+tests/test_hardware.py            mocked CPU/PPD/helper/Agents fixtures
 CHANGELOG.md
 ```
 
@@ -191,6 +205,10 @@ It installs:
 /etc/polkit-1/rules.d/49-gaming-mode-governor.rules
 ```
 
+The 0.7.0 helper also supports `set-cpu-profile --capabilities`, which reports
+its version and profile support as JSON. The CLI uses that contract when
+available and falls back to the old script inspection for older helpers.
+
 The polkit rule allows only the local desktop user to start only the fixed
 governor/profile instances. There is no sudoers grant, no daemon, and no
 password prompt from the widget.
@@ -217,7 +235,9 @@ The helper applies the CPU profile:
 `cpu auto` applies **safe**; `cpu cool` applies **cool**; `cpu max` applies
 **max**. A helper installed before 0.3.0 cannot set EPP; one installed before
 0.4.0 cannot apply the COOL CPU cap; one installed before 0.6.0 only supports a
-fixed 80% cap. Re-run `gaming-mode install-helper` in any of those cases.
+fixed 80% cap. A 0.7.0 helper adds the capability contract but older helpers
+continue to work through the fallback. Re-run `gaming-mode install-helper` to
+update.
 
 The panel shows the actual governor and EPP and warns if either is not the
 expected value for the active profile. It shows `COOL CPU` with the active cap
@@ -273,12 +293,12 @@ gaming-mode doctor
 gaming-mode doctor --json
 ```
 
-Checks the helper and its COOL/custom-cap capability, CPU vendor/driver/profiles,
-EPP availability, PPD, governor/EPP/max-frequency, GameMode daemon (optional),
-stale state, auto-COOL/guard state, `gamemode.ini` hooks, the `gamemodeauto`
-preload, GPU/CPU telemetry, shader caches, PPD actions, and Hyprland VRR. It
-returns status 1 only for a broken configured profile, not for optional tools
-that are absent.
+Checks the helper and its versioned capability contract, CPU
+vendor/driver/profiles, EPP availability, PPD (optional), governor/EPP/max-frequency,
+GameMode daemon (optional), stale state, auto-COOL/guard state, `gamemode.ini`
+hooks, the `gamemodeauto` preload, GPU/CPU telemetry, shader caches, PPD actions,
+Hyprland VRR, and the Omarchy Agents refresh burst. It returns status 1 only for
+a broken configured profile, not for optional tools that are absent.
 
 ### 5. Confirm the bar widget
 
@@ -497,7 +517,7 @@ and a recovery plan.
 ## Marketplace metadata
 
 - Plugin ID: `io.github.miseriae.game-mode`
-- Version: `0.6.2`
+- Version: `0.7.0`
 - Category: `System`
 - Tags: `bar`, `games`, `power-management`
 - Preview: `preview.png`
@@ -516,6 +536,21 @@ AMD/Intel/NVIDIA combinations, but those paths need wider testing. Please
 include `gaming-mode doctor` output in bug reports.
 
 ## Troubleshooting
+
+### PPD is unavailable
+
+That is supported. Game Mode can apply the CPU profile through the helper
+without PPD. The panel shows `Profile: unavailable` and `doctor` reports PPD as
+optional. Activation fails only when both PPD and a usable CPU profile are
+missing.
+
+### Random frame hitches every 15 minutes on Omarchy 4.5
+
+The Omarchy 4.5 Agents widget can start all 23 usage collectors at once on its
+default 900-second refresh. `gaming-mode doctor` warns when many providers are
+enabled. Disable unused providers in the Agents widget configuration, disable
+the `omarchy.agents` widget while gaming, or raise `refreshIntervalSec` to 3600.
+Upstream issue: `omacom/omarchy#17982`.
 
 ### `gamemodeauto: dlopen failed - libgamemode.so`
 

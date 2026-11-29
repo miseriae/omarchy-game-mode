@@ -42,7 +42,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 APP = "gaming-mode"
-VERSION = "0.6.2"
+VERSION = "0.7.0"
 
 PPD_NAME = "net.hadess.PowerProfiles"
 PPD_PATH = "/net/hadess/PowerProfiles"
@@ -430,6 +430,7 @@ def cpu_profiles() -> list[str]:
 
 def cpu_capabilities() -> dict:
     helper = helper_status()
+    caps = helper_capabilities()
     return {
         "vendor": cpu_vendor(),
         "model": cpu_model(),
@@ -441,7 +442,8 @@ def cpu_capabilities() -> dict:
         "governors": available_governors(),
         "profiles": cpu_profiles(),
         "helper": helper,
-        "cool_pct_supported": helper_cool_pct_available(),
+        "helper_version": caps.get("version", 0),
+        "cool_pct_supported": bool(caps.get("cool_pct")),
     }
 
 
@@ -558,18 +560,60 @@ def helper_status() -> str:
     return "absent"
 
 
+_helper_capabilities_cache: dict[tuple[float, int], dict] = {}
+
+
+def helper_capabilities() -> dict:
+    """Read the helper's machine-readable capabilities.
+
+    The helper is user-readable and this mode never writes sysfs. Cache by
+    mtime/size so reinstalling the helper is picked up without a restart.
+    """
+    if not profile_helper_available():
+        return {}
+    try:
+        stat = HELPER_PROFILE_SCRIPT.stat()
+    except OSError:
+        return {}
+    key = (stat.st_mtime, stat.st_size)
+    if key in _helper_capabilities_cache:
+        return _helper_capabilities_cache[key]
+
+    proc = run([str(HELPER_PROFILE_SCRIPT), "--capabilities"], 2.0)
+    caps: dict = {}
+    if proc.returncode == 0 and proc.stdout.strip():
+        try:
+            parsed = json.loads(proc.stdout)
+            if isinstance(parsed, dict) and int(parsed.get("version", 0)) >= 2:
+                caps = parsed
+        except (TypeError, ValueError):
+            caps = {}
+
+    if not caps:
+        text = read_text(HELPER_PROFILE_SCRIPT)
+        caps = {
+            "version": 1,
+            "profiles": ["safe", "max", "governor-powersave"],
+            "cool": "cool" in text,
+            "cool_pct": bool(
+                re.search(r"cool\[[0-9]", text) or "cool(?:[0-9]" in text
+            ),
+            "epp": bool(re.search(r"^\s*epp=\S+", text, re.M)),
+        }
+    _helper_capabilities_cache[key] = caps
+    return caps
+
+
 def helper_cool_available() -> bool:
     if not profile_helper_available():
         return False
-    text = read_text(HELPER_PROFILE_SCRIPT)
-    return "cool" in text
+    return bool(helper_capabilities().get("cool"))
 
 
 def helper_cool_pct_available() -> bool:
-    if not helper_cool_available():
+    if not profile_helper_available():
         return False
-    text = read_text(HELPER_PROFILE_SCRIPT)
-    return bool(re.search(r"cool\[[0-9]", text) or "cool(?:[0-9]" in text)
+    return bool(helper_capabilities().get("cool_pct"))
 
 
 def set_governor(gov: str) -> tuple[bool, str]:
@@ -1278,6 +1322,7 @@ def thermal_snapshot() -> dict:
 def status_payload(thermal: bool = False) -> dict:
     state = load_state()
     actual = ppd_get()
+    ppd_available = bool(actual)
     gov = governor()
     energy_pref = epp()
     battery = on_battery()
@@ -1332,6 +1377,7 @@ def status_payload(thermal: bool = False) -> dict:
         "active": active,
         "reasons": state.get("reasons", []),
         "ppd": actual,
+        "ppd_available": ppd_available,
         "ppd_set": state.get("ppd", ""),
         "baseline": state.get("baseline", ""),
         "governor": gov,
@@ -1358,6 +1404,7 @@ def status_payload(thermal: bool = False) -> dict:
         "governor_ok": (not active) or (gov == desired),
         "epp_ok": epp_ok,
         "ppd_ok": (not active)
+        or (not ppd_available)
         or (not state.get("ppd"))
         or (actual == state.get("ppd")),
         "capabilities": system_capabilities(),
@@ -1374,7 +1421,8 @@ def format_status(payload: dict) -> str:
         f"Game Mode: {'ON' if payload.get('active') else 'OFF'} ({reasons})",
         "PPD: %s%s"
         % (
-            payload.get("ppd") or "?",
+            payload.get("ppd")
+            or ("unavailable" if payload.get("ppd_available") is False else "?"),
             (
                 f" (set {payload.get('ppd_set')}, baseline {payload.get('baseline')})"
                 if payload.get("baseline")
@@ -1589,15 +1637,6 @@ def _activate(reason: str, allow_battery: bool) -> int:
             return 0
 
         baseline = ppd_get()
-        if not baseline:
-            log().error("could not read the active PPD profile")
-            print("Could not read the active power profile.", file=sys.stderr)
-            return 4
-
-        if not ppd_set("performance"):
-            print("Could not set the performance power profile.", file=sys.stderr)
-            return 4
-
         config = load_config()
         profiles = cpu_profiles()
         profile = config["default_cpu_profile"]
@@ -1609,14 +1648,44 @@ def _activate(reason: str, allow_battery: bool) -> int:
                 )
                 profile = "safe"
                 apply_profile = True
-            else:
+            elif profiles:
                 log().warning(
                     "CPU profile %s is not supported here; leaving governor/EPP untouched",
                     profile,
                 )
                 profile = "safe"
+            else:
+                log().info("No supported CPU profile is available; using PPD only")
+                profile = "safe"
         cool_pct = config["cool_max_pct"]
         desired_epp = COOL_EPP if profile == "cool" else SAFE_EPP
+
+        ppd_active = False
+        if baseline:
+            if ppd_set("performance"):
+                ppd_active = True
+            else:
+                log().warning(
+                    "PPD is available but performance could not be applied; "
+                    "continuing with the CPU profile"
+                )
+        else:
+            log().info("PPD unavailable; applying the CPU profile only")
+
+        if not ppd_active and not apply_profile:
+            if baseline:
+                print(
+                    "Could not set PPD performance and no supported CPU profile "
+                    "is available.",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    "No supported power controls found (PPD unavailable and no "
+                    "CPU helper/profile).",
+                    file=sys.stderr,
+                )
+            return 4
 
         current_governor = governor()
         current_epp = epp()
@@ -1658,8 +1727,8 @@ def _activate(reason: str, allow_battery: bool) -> int:
             {
                 "active": True,
                 "reasons": [reason],
-                "ppd": "performance",
-                "baseline": baseline,
+                "ppd": "performance" if ppd_active else "",
+                "baseline": baseline if ppd_active else "",
                 "governor": current_governor,
                 "epp": current_epp,
                 "battery": battery,
@@ -1705,7 +1774,7 @@ def _activate(reason: str, allow_battery: bool) -> int:
             else:
                 cancel_auto_cool()
 
-        if (
+        cpu_problem = apply_profile and (
             current_governor != ("performance" if profile == "max" else DESIRED_GOVERNOR)
             or (
                 epp_supported()
@@ -1713,15 +1782,11 @@ def _activate(reason: str, allow_battery: bool) -> int:
                 and current_epp != desired_epp
             )
             or (profile == "cool" and not cool_ok)
-            or helper == "absent"
-            or not apply_profile
-        ):
-            if helper == "absent":
-                detail = (
-                    "The CPU helper is not installed. Run `gaming-mode install-helper` "
-                    "in a terminal, then `gaming-mode cpu auto`."
-                )
-            elif helper == "legacy":
+        )
+        if helper == "installed" and not apply_profile:
+            cpu_problem = True
+        if cpu_problem:
+            if helper == "legacy":
                 detail = (
                     "The CPU helper is outdated and cannot set EPP. Reinstall it "
                     "with `gaming-mode install-helper`, then `gaming-mode cpu auto`."
@@ -1729,7 +1794,12 @@ def _activate(reason: str, allow_battery: bool) -> int:
             elif not apply_profile:
                 detail = (
                     "No supported CPU profile was found for this machine. "
-                    "Game mode still switched PPD; run `gaming-mode doctor` for details."
+                    "Run `gaming-mode doctor` for details."
+                )
+            elif helper == "absent":
+                detail = (
+                    "The CPU helper is not installed. Run `gaming-mode install-helper` "
+                    "in a terminal, then `gaming-mode cpu auto`."
                 )
             else:
                 detail = (
@@ -1791,7 +1861,7 @@ def _deactivate(force: bool, reason: str | None, quiet: bool = False) -> int:
             state.get("governor_managed")
             or state.get("epp_managed")
             or state.get("cpu_profile") in ("cool", "max")
-            or governor() == "performance"
+            or (helper_available() and governor() == "performance")
         ):
             if helper_available():
                 ok, error = restore_governor_profile()
@@ -2159,6 +2229,53 @@ def cmd_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def omarchy_agents_info(
+    shell_path: Path | None = None, manifest_path: Path | None = None
+) -> dict:
+    """Return Omarchy Agents widget provider/refresh state, when present."""
+    shell_path = shell_path or (Path.home() / ".config/omarchy/shell.json")
+    manifest_path = manifest_path or Path(
+        "/usr/share/omarchy/shell/plugins/agents/manifest.json"
+    )
+    try:
+        shell = json.loads(shell_path.read_text(encoding="utf-8"))
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"present": False}
+
+    entry = None
+    for section in shell.get("bar", {}).get("layout", {}).values():
+        if not isinstance(section, list):
+            continue
+        for item in section:
+            if isinstance(item, dict) and item.get("id") == "omarchy.agents":
+                entry = item
+                break
+        if entry:
+            break
+    if not entry:
+        return {"present": False}
+
+    defaults = (
+        manifest.get("barWidget", {}).get("defaults", {}).get("providers", {})
+    )
+    settings = entry.get("providers") if isinstance(entry.get("providers"), dict) else {}
+    enabled = 0
+    for provider in set(defaults) | set(settings):
+        configured = settings.get(provider)
+        if not isinstance(configured, dict) or configured.get("enabled") is not False:
+            enabled += 1
+    try:
+        refresh = int(entry.get("refreshIntervalSec", 900))
+    except (TypeError, ValueError):
+        refresh = 900
+    return {
+        "present": True,
+        "enabled": enabled,
+        "refresh": max(30, min(3600, refresh)),
+    }
+
+
 def ppd_actions() -> dict[str, bool]:
     proc = run(["powerprofilesctl", "list-actions"], 2.0)
     actions: dict[str, bool] = {}
@@ -2237,12 +2354,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     helper = helper_status()
     if helper == "installed":
-        detail = "CPU helper installed"
+        caps = helper_capabilities()
+        detail = "CPU helper installed (v%s" % (caps.get("version") or "?")
         if helper_cool_available():
-            detail += " (safe/cool/max"
-            detail += ", COOL percentage)" if helper_cool_pct_available() else ", COOL fixed at 80%)"
+            detail += "; safe/cool/max"
+            detail += "; COOL percentage)" if helper_cool_pct_available() else "; COOL fixed at 80%)"
         else:
-            detail += " (safe/max; COOL unavailable)"
+            detail += "; safe/max; COOL unavailable)"
         _doctor_line(lines, "ok", detail)
         if config["default_cpu_profile"] == "cool" and not helper_cool_available():
             _doctor_line(
@@ -2374,6 +2492,25 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         _doctor_line(lines, "ok", "sched_ext not exposed (optional)")
 
+    agents = omarchy_agents_info()
+    if agents.get("present"):
+        if agents["enabled"] > 4 and agents["refresh"] <= 900:
+            _doctor_line(
+                lines,
+                "warn",
+                "Omarchy Agents refresh uses %s providers every %ss; "
+                "the 4.5 refresh burst can cause game frame hitches. "
+                "Disable unused providers or raise refreshIntervalSec."
+                % (agents["enabled"], agents["refresh"]),
+            )
+        else:
+            _doctor_line(
+                lines,
+                "ok",
+                "Omarchy Agents limited to %s providers every %ss"
+                % (agents["enabled"], agents["refresh"]),
+            )
+
     caches = shader_cache_paths()
     if caches:
         _doctor_line(
@@ -2392,6 +2529,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "warn",
             "VRR is active on %s with multiple monitors; NVIDIA multi-monitor VRR "
             "can stutter. Test per-monitor VRR if needed." % ", ".join(vrr_monitors),
+        )
+
+    if not payload.get("ppd_available"):
+        _doctor_line(
+            lines,
+            "ok",
+            "PPD unavailable (optional); CPU profiles can still operate",
         )
 
     if active:
@@ -2439,7 +2583,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             )
             fails += 1
 
-        if payload.get("ppd_ok") is False:
+        if not payload.get("ppd_available"):
+            pass
+        elif payload.get("ppd_ok") is False:
             _doctor_line(
                 lines,
                 "warn",
