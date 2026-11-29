@@ -1,15 +1,27 @@
 name: Check
 
+# Local `./scripts/check.sh` is the primary gate. CI only validates releases
+# (and can be run manually) so routine pushes do not consume Actions time.
 on:
+  workflow_dispatch:
   push:
-  pull_request:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install shellcheck

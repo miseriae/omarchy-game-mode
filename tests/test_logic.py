@@ -149,6 +149,8 @@ class LogicTests(unittest.TestCase):
         self._active_state("cool")
         with (
             mock.patch.object(lifecycle, "set_cpu_profile", return_value=(True, "")) as setter,
+            mock.patch.object(lifecycle, "profile_helper_available", return_value=True),
+            mock.patch.object(lifecycle, "legacy_helper_available", return_value=False),
             mock.patch.object(lifecycle, "governor", return_value="powersave"),
             mock.patch.object(lifecycle, "epp", return_value="balance_performance"),
             mock.patch.object(lifecycle, "helper_status", return_value="installed"),

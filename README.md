@@ -340,6 +340,9 @@ gaming-mode recover
 ./scripts/check.sh        # local validation (qmllint/plugin validate when available)
 ```
 
+`scripts/check.sh` is the primary gate. GitHub Actions runs it only for `v*`
+tags and manual dispatches, not on every push.
+
 `gaming-mode doctor` prints the detected CPU driver/profiles, GPU telemetry
 sources, PPD actions, optional tools, shader caches, and Hyprland VRR state. It
 returns status 1 only for a broken configured state, not for optional tools.
