@@ -276,9 +276,9 @@ fixed 80% cap. A v2 helper adds the capability contract; v3 adds baseline
 restore profiles. Older helpers continue to work, but PPD-less EPP restore
 requires v3. Re-run `gaming-mode install-helper` to update.
 
-The helper applies writes to every cpufreq policy and reports partial failures
-instead of aborting after the first policy. This matters on Intel P/E hybrids
-and multi-policy AMD/Intel systems.
+The helper writes to every cpufreq policy and reports partial failures instead
+of aborting after the first policy. This matters on Intel P/E hybrids and
+multi-policy AMD/Intel systems.
 
 The panel shows the actual governor and EPP and warns if either is not the
 expected value for the active profile. It shows `COOL CPU` with the active cap

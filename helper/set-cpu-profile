@@ -127,6 +127,7 @@ if [[ -n $epp ]]; then
     fi
   else
     unsupported=0
+    applied=0
     for file in "${epp_files[@]}"; do
       dir=${file%/energy_performance_preference}
       available=$(cat "$dir/energy_performance_available_preferences" 2>/dev/null || true)
@@ -134,13 +135,19 @@ if [[ -n $epp ]]; then
         unsupported=1
         continue
       fi
-      if ! printf '%s\n' "$epp" >"$file" 2>/dev/null; then
+      if printf '%s\n' "$epp" >"$file" 2>/dev/null; then
+        applied=1
+      else
         echo "warning: could not write EPP to $file" >&2
         failed=1
       fi
     done
     if (( unsupported )); then
       echo "warning: EPP '$epp' is not supported on every policy; unsupported policies left unchanged" >&2
+    fi
+    if (( epp_only && applied == 0 )); then
+      echo "warning: EPP '$epp' could not be applied to any policy" >&2
+      failed=1
     fi
   fi
 fi

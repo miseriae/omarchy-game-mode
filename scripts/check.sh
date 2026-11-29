@@ -59,8 +59,20 @@ print("ok   i18n keys cover QML strings")
 PY
 
 if [[ -x helper/set-cpu-profile ]]; then
-  helper/set-cpu-profile --capabilities | python3 -m json.tool >/dev/null
-  ok "helper capability JSON"
+  python3 - <<'PY'
+import json
+import subprocess
+
+caps = json.loads(
+    subprocess.check_output(["helper/set-cpu-profile", "--capabilities"], text=True)
+)
+if int(caps.get("version", 0)) < 3:
+    raise SystemExit("helper capability version is older than 3")
+for name in ("restore_governors", "restore_epp", "cool", "cool_pct"):
+    if not caps.get(name):
+        raise SystemExit("helper capability missing: " + name)
+print("ok   helper capability JSON")
+PY
 fi
 
 ./bin/gaming-mode --version >/dev/null
