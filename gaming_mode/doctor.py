@@ -16,6 +16,7 @@ from .hardware import (
     helper_cool_pct_available,
     helper_status,
     power_management_info,
+    power_supply_summary,
 )
 from .paths import config_file, plugin_root, state_file
 from .profiles import auto_cool_active, guard_active
@@ -272,6 +273,28 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 else "",
             ),
         )
+    supplies = power_supply_summary()
+    ac_supplies = [
+        supply["name"]
+        for supply in supplies
+        if supply.get("type") != "Battery" and supply.get("online") == "1"
+    ]
+    has_battery = any(
+        supply.get("type") == "Battery"
+        and supply.get("present") not in ("0", "false")
+        for supply in supplies
+    )
+    battery_text = (
+        "on battery"
+        if payload.get("battery")
+        else ("present" if has_battery else "none")
+    )
+    _doctor_line(
+        lines,
+        "ok",
+        "battery: %s; AC online: %s"
+        % (battery_text, ", ".join(ac_supplies) or "none"),
+    )
     if not Path("/proc/pressure/cpu").is_file():
         _doctor_line(
             lines,
@@ -731,6 +754,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     "ppd_actions": actions,
                     "monitors": monitors,
                     "power": power,
+                    "power_supplies": supplies,
                     "state": {
                         "active": active,
                         "reasons": payload.get("reasons", []),
