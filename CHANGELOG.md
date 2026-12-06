@@ -37,8 +37,14 @@
   when a discrete GPU exists but has no telemetry.
 - Added DMI/kernel/platform-profile diagnostics, PSI and power-manager conflict
   warnings, vendor tool/module detection, and broader fan hwmon coverage.
+- Added a separate reversible model-training mode with PPD balanced, CPU COOL,
+  an 80 W default NVIDIA power cap, a thermal/power guard, exclusive state/lock,
+  exact baseline restore, and stale-state recovery. Game Mode and training mode
+  cannot overlap.
+- Added the narrow GPU power-limit helper and polkit unit; training refuses to
+  start until the helper capability v3 and GPU helper are installed.
 - Added installer, uninstaller, boot-aware recovery, multi-policy CPU, AC/battery,
-  GPU topology, and platform/fan tests (64 total).
+  GPU topology, platform/fan, and training-mode tests (76 total).
 
 ## 0.7.1 — 2026-11-29
 

@@ -8,6 +8,8 @@ import shutil
 from pathlib import Path
 from .constants import (
     COOL_MAX_PCT,
+    HELPER_GPU_SCRIPT,
+    HELPER_GPU_UNIT,
     HELPER_PROFILE_SCRIPT,
     HELPER_PROFILE_UNIT,
     HELPER_SCRIPT,
@@ -591,6 +593,14 @@ def profile_helper_available() -> bool:
     )
 
 
+def gpu_helper_available() -> bool:
+    return (
+        HELPER_GPU_SCRIPT.is_file()
+        and os.access(HELPER_GPU_SCRIPT, os.X_OK)
+        and HELPER_GPU_UNIT.is_file()
+    )
+
+
 def helper_available() -> bool:
     return profile_helper_available() or legacy_helper_available()
 
@@ -667,3 +677,54 @@ def helper_restore_epp_available() -> bool:
     if not profile_helper_available():
         return False
     return bool(helper_capabilities().get("restore_epp"))
+
+
+def gpu_power_info() -> dict:
+    proc = run(["nvidia-smi", "-q", "-d", "POWER"], 3.0)
+    if proc.returncode != 0:
+        return {}
+    values: dict[str, float] = {}
+    labels = {
+        "Current Power Limit": "current_w",
+        "Default Power Limit": "default_w",
+        "Min Power Limit": "min_w",
+        "Max Power Limit": "max_w",
+    }
+    for line in proc.stdout.splitlines():
+        label, separator, raw = line.partition(":")
+        if not separator:
+            continue
+        key = labels.get(label.strip())
+        if key is None:
+            continue
+        value = raw.strip().split()[0] if raw.strip() else ""
+        number = to_number(value)
+        if number is not None:
+            values[key] = number
+    return values
+
+
+def gpu_compute_processes() -> list[dict]:
+    proc = run(
+        [
+            "nvidia-smi",
+            "--query-compute-apps=pid,process_name,used_memory",
+            "--format=csv,noheader,nounits",
+        ],
+        2.0,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return []
+    processes = []
+    for line in proc.stdout.splitlines():
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) < 2 or parts[0] in ("", "N/A"):
+            continue
+        processes.append(
+            {
+                "pid": parts[0],
+                "name": parts[1],
+                "memory": parts[2] if len(parts) > 2 else "",
+            }
+        )
+    return processes

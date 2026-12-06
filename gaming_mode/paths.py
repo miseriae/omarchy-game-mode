@@ -41,6 +41,18 @@ def log_file() -> Path:
     return state_dir() / "gaming-mode.log"
 
 
+def training_state_file() -> Path:
+    return state_dir() / "training.json"
+
+
+def training_lock_file() -> Path:
+    return state_dir() / "training.lock"
+
+
+def training_log_file() -> Path:
+    return state_dir() / "training.log"
+
+
 def ensure_state_dir() -> Path:
     d = state_dir()
     d.mkdir(parents=True, exist_ok=True)

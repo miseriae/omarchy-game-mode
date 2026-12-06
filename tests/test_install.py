@@ -128,6 +128,18 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(self.unit("gaming-mode-guard.service").exists())
         self.assertTrue(self.config().is_file())
 
+    def test_uninstall_refuses_while_training_is_active(self) -> None:
+        self.assertEqual(self.run_script(INSTALL).returncode, 0)
+        state = self.home / ".local/state/gaming-mode"
+        state.mkdir(parents=True)
+        (state / "training.json").write_text(
+            '{"active":true,"phase":"running"}', encoding="utf-8"
+        )
+        result = self.run_script(UNINSTALL)
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(self.cli_link().is_symlink())
+        self.assertTrue(self.unit("gaming-mode-recover.service").is_file())
+
     def test_uninstall_purge_removes_generated_config_and_state(self) -> None:
         self.assertEqual(self.run_script(INSTALL).returncode, 0)
         config_dir = self.home / ".config/gaming-mode"

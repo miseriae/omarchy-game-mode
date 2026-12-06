@@ -75,9 +75,11 @@ systemctl stop gaming-mode-governor@powersave.service 2>/dev/null || true
 
 rm -f /etc/systemd/system/gaming-mode-governor@.service
 rm -f /etc/systemd/system/gaming-mode-cpu-profile@.service
+rm -f /etc/systemd/system/gaming-mode-gpu-power@.service
 rm -f /etc/polkit-1/rules.d/49-gaming-mode-governor.rules
 rm -f /usr/local/lib/gaming-mode/set-governor
 rm -f /usr/local/lib/gaming-mode/set-cpu-profile
+rm -f /usr/local/lib/gaming-mode/set-gpu-power
 rm -f /usr/local/lib/gaming-mode/LICENSE
 rmdir /usr/local/lib/gaming-mode 2>/dev/null || true
 
@@ -85,6 +87,7 @@ systemctl daemon-reload
 systemctl reset-failed \
   gaming-mode-governor@powersave.service \
   gaming-mode-governor@performance.service \
-  'gaming-mode-cpu-profile@*' 2>/dev/null || true
+  'gaming-mode-cpu-profile@*' \
+  'gaming-mode-gpu-power@*' 2>/dev/null || true
 
 echo "Removed the gaming-mode CPU helper."

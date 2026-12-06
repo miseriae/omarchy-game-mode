@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Set GPU power limit for gaming-mode (%i W)
+Documentation=file:///usr/local/lib/gaming-mode/set-gpu-power
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/gaming-mode/set-gpu-power %i

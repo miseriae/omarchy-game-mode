@@ -82,7 +82,7 @@ ok "launcher smoke test"
 python3 -m unittest discover -s tests -v
 ok "unit tests"
 
-for file in install-user.sh uninstall-user.sh helper/*.sh helper/set-cpu-profile helper/set-governor scripts/*.sh; do
+for file in install-user.sh uninstall-user.sh helper/*.sh helper/set-cpu-profile helper/set-governor helper/set-gpu-power scripts/*.sh; do
   if [[ ! -e $file ]]; then
     continue
   fi
@@ -90,7 +90,7 @@ for file in install-user.sh uninstall-user.sh helper/*.sh helper/set-cpu-profile
 done
 ok "shell syntax"
 
-for file in bin/gaming-mode gaming_mode/*.py BarWidget.qml Panel.qml install-user.sh uninstall-user.sh helper/*.sh helper/set-cpu-profile helper/set-governor scripts/*.sh tests/*.py; do
+for file in bin/gaming-mode gaming_mode/*.py BarWidget.qml Panel.qml install-user.sh uninstall-user.sh helper/*.sh helper/set-cpu-profile helper/set-governor helper/set-gpu-power scripts/*.sh tests/*.py; do
   if ! grep -q "SPDX-License-Identifier: MIT" "$file"; then
     bad "missing SPDX MIT header: $file"
   fi
@@ -105,7 +105,7 @@ else
 fi
 
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck -x install-user.sh uninstall-user.sh helper/*.sh helper/set-cpu-profile helper/set-governor scripts/*.sh
+  shellcheck -x install-user.sh uninstall-user.sh helper/*.sh helper/set-cpu-profile helper/set-governor helper/set-gpu-power scripts/*.sh
   ok "shellcheck"
 else
   warn "shellcheck not installed; skipped"

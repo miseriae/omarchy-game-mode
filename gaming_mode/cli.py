@@ -18,6 +18,14 @@ from .paths import plugin_root
 from .profiles import cancel_auto_cool, stop_guard
 from .state import load_state
 from .status import format_status, status_payload
+from .training import (
+    recover_training,
+    train_guard,
+    train_off,
+    train_on,
+    train_status,
+    training_active,
+)
 from .util import log
 
 def cmd_on(args: argparse.Namespace) -> int:
@@ -50,6 +58,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_train_recover(args: argparse.Namespace) -> int:
+    return recover_training()
+
+
 def _run_sudo_script(script_name: str) -> int:
     script = plugin_root() / "helper" / script_name
     if not script.is_file():
@@ -73,6 +85,13 @@ def cmd_install_helper(args: argparse.Namespace) -> int:
 
 
 def cmd_uninstall_helper(args: argparse.Namespace) -> int:
+    if training_active():
+        print(
+            "Training mode is active. Run `gaming-mode train off` before "
+            "removing the helper.",
+            file=sys.stderr,
+        )
+        return 1
     # Do not change the session if the privileged script cannot run (missing
     # helper or no terminal for sudo).
     script = plugin_root() / "helper" / "uninstall.sh"
@@ -173,6 +192,42 @@ def build_parser() -> argparse.ArgumentParser:
 
     uninstall = sub.add_parser("uninstall-helper", help="remove the helper")
     uninstall.set_defaults(func=cmd_uninstall_helper)
+
+    train = sub.add_parser(
+        "train", help="run model training with reversible CPU/GPU caps"
+    )
+    train_sub = train.add_subparsers(dest="train_action", required=True)
+
+    train_on_parser = train_sub.add_parser(
+        "on", help="apply the training profile and start the safety guard"
+    )
+    train_on_parser.set_defaults(func=train_on)
+
+    train_off_parser = train_sub.add_parser(
+        "off", help="stop the guard and restore CPU/PPD/GPU baselines"
+    )
+    train_off_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="restore even if a GPU compute process is still running",
+    )
+    train_off_parser.set_defaults(func=train_off)
+
+    train_status_parser = train_sub.add_parser(
+        "status", help="show the training mode state"
+    )
+    train_status_parser.add_argument("--json", action="store_true")
+    train_status_parser.set_defaults(func=train_status)
+
+    train_recover_parser = train_sub.add_parser(
+        "recover", help="restore a stale training state after a reboot"
+    )
+    train_recover_parser.set_defaults(func=cmd_train_recover)
+
+    train_guard_parser = train_sub.add_parser(
+        "guard", help=argparse.SUPPRESS
+    )
+    train_guard_parser.set_defaults(func=train_guard)
 
     return parser
 

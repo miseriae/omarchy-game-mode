@@ -29,10 +29,12 @@ fi
 install -d -m 0755 -o root -g root /usr/local/lib/gaming-mode
 install -m 0755 -o root -g root "$here/set-governor" /usr/local/lib/gaming-mode/set-governor
 install -m 0755 -o root -g root "$here/set-cpu-profile" /usr/local/lib/gaming-mode/set-cpu-profile
+install -m 0755 -o root -g root "$here/set-gpu-power" /usr/local/lib/gaming-mode/set-gpu-power
 install -m 0644 -o root -g root "$here/../LICENSE" /usr/local/lib/gaming-mode/LICENSE
 
 install -m 0644 -o root -g root "$here/gaming-mode-governor@.service" /etc/systemd/system/gaming-mode-governor@.service
 install -m 0644 -o root -g root "$here/gaming-mode-cpu-profile@.service" /etc/systemd/system/gaming-mode-cpu-profile@.service
+install -m 0644 -o root -g root "$here/gaming-mode-gpu-power@.service" /etc/systemd/system/gaming-mode-gpu-power@.service
 
 install -d -m 0755 /etc/polkit-1/rules.d
 tmp=$(mktemp /etc/polkit-1/rules.d/.49-gaming-mode-governor.XXXXXX)
@@ -47,7 +49,8 @@ systemctl daemon-reload
 systemctl reset-failed \
   gaming-mode-governor@powersave.service \
   gaming-mode-governor@performance.service \
-  'gaming-mode-cpu-profile@*' 2>/dev/null || true
+  'gaming-mode-cpu-profile@*' \
+  'gaming-mode-gpu-power@*' 2>/dev/null || true
 
 echo "Installed the narrow gaming-mode CPU helper for user: $user"
 echo "Safe profile: governor powersave + EPP balance_performance"
@@ -56,5 +59,6 @@ echo "Cool percentage profiles: cool50..cool95 (e.g. cool85)"
 echo "Max profile:  governor performance + EPP performance"
 echo "Restore profiles: governor-schedutil/ondemand/conservative/performance"
 echo "                 and epp-default/balance-power/balance-performance/power/performance"
+echo "GPU helper:   fixed power-limit values 5..250 W (training mode)"
 echo "Apply to the current game-mode session with:"
 echo "  gaming-mode cpu auto"

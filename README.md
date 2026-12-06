@@ -58,6 +58,9 @@ reversible. The default cap is about 4.25 GHz on the 7940HX.
   COOL cap, and optionally apply COOL after a shader-compilation delay.
   `gaming-mode doctor` checks helper, PPD, profiles, GameMode, auto-COOL,
   telemetry, and optional performance tooling.
+- Optional training mode: a separate, reversible workload for local model
+  training with PPD balanced, CPU COOL, an 80 W default NVIDIA power cap, and a
+  thermal/power guard. It never shares state or config with Game Mode.
 - Capability detection: AMD/Intel/other CPU, EPP availability across every
   cpufreq policy, available governors, integrated/discrete GPU roles,
   NVIDIA/AMD/Intel telemetry, DMI/platform data, ASUS/vendor tools, and
@@ -74,7 +77,9 @@ reversible. The default cap is about 4.25 GHz on the 7940HX.
 - Event-driven updates: the service writes state and pushes an Omarchy shell
   IPC refresh. The bar does not poll `nvidia-smi`; thermal data is read only
   when the panel opens.
-- No MUX, GPU power-limit, PPT, fan-curve, or background-service changes.
+- Normal Game Mode does not change MUX, GPU power-limit, PPT, fan-curve, or
+  background-service settings. Training mode has its own separate GPU power
+  cap and restore path.
 - No network access, telemetry, accounts, or remote code execution.
 
 ## Telemetry
@@ -138,6 +143,7 @@ gaming_mode/
   hardware.py                     CPU/PPD/GPU/helper detection
   telemetry.py                    hwmon/NVML/thermal/window reads
   profiles.py                     CPU profiles and auto-COOL helpers
+  training.py                     separate training workload and safety guard
   config.py, state.py             persistent config/state
   paths.py, constants.py, util.py shared foundations
 install-user.sh                   links the CLI, creates config if missing,
@@ -150,8 +156,10 @@ systemd/gaming-mode-guard.service
 helper/
   set-governor                    root-owned governor helper (legacy)
   set-cpu-profile                 root-owned governor/EPP/max-frequency helper
+  set-gpu-power                   root-owned NVIDIA power-limit helper
   gaming-mode-governor@.service
   gaming-mode-cpu-profile@.service
+  gaming-mode-gpu-power@.service
   49-gaming-mode-governor.rules
   install.sh
   uninstall.sh
@@ -163,6 +171,7 @@ tests/test_install.py             installer tests in a temporary HOME
 tests/test_hybrid.py              multi-policy CPU and AC/battery fixtures
 tests/test_gpu.py                 hybrid GPU role and guard selection
 tests/test_platform.py            DMI, power-manager, and fan fallbacks
+tests/test_training.py            training-mode apply/restore and preflight mocks
 CHANGELOG.md
 ```
 
@@ -230,9 +239,11 @@ It installs:
 ```text
 /usr/local/lib/gaming-mode/set-governor
 /usr/local/lib/gaming-mode/set-cpu-profile
+/usr/local/lib/gaming-mode/set-gpu-power
 /usr/local/lib/gaming-mode/LICENSE
 /etc/systemd/system/gaming-mode-governor@.service
 /etc/systemd/system/gaming-mode-cpu-profile@.service
+/etc/systemd/system/gaming-mode-gpu-power@.service
 /etc/polkit-1/rules.d/49-gaming-mode-governor.rules
 ```
 
@@ -240,6 +251,9 @@ The helper also supports `set-cpu-profile --capabilities`, which reports its
 version, profile support, and restore capabilities as JSON. The CLI uses that
 contract when available and falls back to script inspection for older helpers.
 Helper capability version 3 adds baseline governor/EPP restore profiles.
+Training mode additionally requires the GPU power-limit helper and helper
+capability v3; both are installed by `gaming-mode install-helper`. An existing
+v2 helper must be reinstalled before training can start.
 
 The polkit rule allows only the local desktop user to start only the fixed
 governor/profile instances. There is no sudoers grant, no daemon, and no
@@ -340,8 +354,8 @@ gaming-mode doctor --json-only
 
 Checks the helper and its versioned capability contract, per-policy CPU
 governors/EPP/frequency limits, PPD (optional), governor/EPP/max-frequency,
-GameMode daemon (optional), stale state, auto-COOL/guard state, malformed
-config/state JSON, the CLI link and user units, `gamemode.ini` hook paths, the
+GameMode daemon (optional), stale state, auto-COOL/guard state, training state,
+malformed config/state JSON, the CLI link and user units, `gamemode.ini` hook paths, the
 `gamemodeauto` preload, DMI/platform/kernel data, battery/AC supplies, GPU
 topology and telemetry, PSI, conflicting power managers, vendor tools/modules,
 fan sources, shader caches, PPD actions, Hyprland VRR, and the Omarchy Agents
@@ -375,6 +389,9 @@ gaming-mode config set cool_max_pct 85
 gaming-mode config set gpu_source auto
 gaming-mode doctor
 gaming-mode doctor --json-only  # machine-readable summary
+gaming-mode train on            # separate model-training profile
+gaming-mode train status
+gaming-mode train off           # restore all captured baselines
 gaming-mode recover
 ./scripts/check.sh        # local validation (qmllint/plugin validate when available)
 ```
@@ -464,6 +481,50 @@ For a support report, include `gaming-mode doctor --json-only` and the CPU
 policy/GPU topology lines. The plugin is tested on one ASUS AMD/NVIDIA laptop;
 other hybrid combinations rely on the fallbacks above and benefit from
 reported results.
+
+## Training mode
+
+Training is a separate workload, not a variation of COOL:
+
+```sh
+gaming-mode train on
+gaming-mode train status
+gaming-mode train off
+gaming-mode train recover
+```
+
+`train on` applies the profile and starts a background safety guard, then
+returns. Start the training job separately (for example in tmux). It refuses to
+run if Game Mode is active, the laptop is on battery, the CPU/GPU are already
+hot, another GPU compute process exists, or the helper capabilities are
+incomplete. It captures the current PPD/CPU/GPU baselines, then applies:
+
+- PPD `balanced`
+- CPU COOL (helper cap)
+- NVIDIA power limit 80 W, or the current lower limit if one is already set
+
+The training guard samples temperatures and power every two seconds. It applies
+a safe CPU profile and a 60 W GPU limit after three samples above 81 °C GPU or
+85 °C CPU (or above 85 W GPU / 55 W CPU package). It aborts the profile after
+two samples at 86 °C GPU / 90 °C CPU, or immediately at 87 °C GPU / 92 °C CPU
+or on AC loss. It never kills unrelated processes; stop the training process
+before `train off` unless you use `--force`.
+
+`train off` restores the exact captured GPU power limit, CPU governor/EPP/cap,
+and PPD profile. It refuses while a GPU compute process is still running or the
+CPU/GPU are still hot, so a training job cannot be left running with its safety
+caps removed. Use `--force` only after stopping the job. `train recover` handles
+a stale state after a power loss or reboot.
+
+Training mode intentionally does **not** change NVIDIA clock locks, ASUS fan
+curves, BIOS/EC settings, or the normal Game Mode config. Clock locks are not
+reliably queryable, and fan-curve changes are not safely reversible without a
+full snapshot. Use `nvidia-smi -q -d POWER` and `asusctl fan-curve --get-enabled`
+in a terminal to inspect the hardware; the mode reports when the GPU fan curve is
+disabled but does not rewrite it.
+
+Game Mode and training mode are mutually exclusive. `gaming-mode on` refuses
+while training is active, and `train on` refuses while Game Mode is active.
 
 ## Adaptive COOL guard
 
@@ -593,9 +654,16 @@ and a recovery plan.
   `~/.config/systemd/user/gaming-mode-recover.service` plus
   `gaming-mode-guard.service`. It prints the keybind and bar commands rather
   than editing those configs.
-- The root helper is separate and explicit. It is a root-owned script plus
-  oneshot systemd units and a polkit rule; no sudoers entry, no long-running
-  daemon, and no automatic installation. It cannot be edited by the user.
+- The root helper is separate and explicit. It is a set of root-owned scripts
+  plus oneshot systemd units and a polkit rule; no sudoers entry, no long-running
+  daemon, and no automatic installation. The GPU helper only sets a validated
+  NVIDIA power limit; it never changes clock locks, BIOS, EC, or fan firmware.
+  It cannot be edited by the user.
+- Training mode uses a separate state file and lock. It never writes
+  `config.json` or the normal Game Mode state. Game Mode and training mode
+  refuse to run at the same time. Training restores the exact captured GPU
+  power limit, CPU cap/governor/EPP, and PPD profile on exit. `nvidia-smi -pl`
+  is volatile and also resets on reboot.
 - The safe/cool profiles are session-scoped. Turning game mode off restores the
   PPD baseline and the `powersave` governor; the helper also resets any COOL CPU
   max-frequency cap. With PPD absent, helper capability v3 restores the
@@ -713,11 +781,43 @@ The CLI reads `/sys/class/power_supply`; USB-PD/type-C supplies are treated as
 AC. If yours reports an unusual type, include the `doctor --json-only` output
 and the contents of `/sys/class/power_supply/*/type` in a report.
 
+### Training mode says the helper is incomplete
+
+Training requires helper capability v3 and the GPU power-limit helper:
+
+```sh
+gaming-mode install-helper
+gaming-mode train status
+```
+
+The GPU helper only accepts validated power-limit values and is removed by
+`gaming-mode uninstall-helper`.
+
+### `train off` refuses because a GPU process is running
+
+The mode will not remove its GPU/CPU caps while a training process is still
+using the GPU. Stop the training process first, then:
+
+```sh
+gaming-mode train off
+```
+
+Use `--force` only after you have stopped the process, for example if the GPU
+driver is still reporting a stale process.
+
+### Training guard went into emergency
+
+The guard applies CPU safe + 60 W GPU caps when temperatures or AC state cross
+the emergency limits. Stop the training job and run `gaming-mode train off` to
+restore the pre-training baseline. Do not restart training until the laptop has
+cooled and the AC adapter is recognized.
+
 ## Uninstall
 
 ```sh
 PLUGIN_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/io.github.miseriae.game-mode"
 
+gaming-mode train off             # if training mode is active
 gaming-mode off --force
 gaming-mode uninstall-helper      # restores the session, governor, cap, and EPP
 "$PLUGIN_DIR/uninstall-user.sh"   # keeps user config/state

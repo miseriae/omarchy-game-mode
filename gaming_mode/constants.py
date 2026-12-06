@@ -37,6 +37,8 @@ HELPER_UNIT = Path("/etc/systemd/system/gaming-mode-governor@.service")
 HELPER_PROFILE_SCRIPT = Path("/usr/local/lib/gaming-mode/set-cpu-profile")
 HELPER_PROFILE_UNIT = Path("/etc/systemd/system/gaming-mode-cpu-profile@.service")
 HELPER_RULE = Path("/etc/polkit-1/rules.d/49-gaming-mode-governor.rules")
+HELPER_GPU_SCRIPT = Path("/usr/local/lib/gaming-mode/set-gpu-power")
+HELPER_GPU_UNIT = Path("/etc/systemd/system/gaming-mode-gpu-power@.service")
 
 THROTTLE_BITS = (
     (0x0001, "GPU idle"),
@@ -76,5 +78,7 @@ __all__ = [
     "HELPER_PROFILE_SCRIPT",
     "HELPER_PROFILE_UNIT",
     "HELPER_RULE",
+    "HELPER_GPU_SCRIPT",
+    "HELPER_GPU_UNIT",
     "THROTTLE_BITS",
 ]

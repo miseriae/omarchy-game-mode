@@ -46,6 +46,12 @@ if command -v systemctl >/dev/null 2>&1; then
   have_systemctl=true
 fi
 
+training_state="${XDG_STATE_HOME:-$HOME/.local/state}/gaming-mode/training.json"
+if [[ -f $training_state ]] && grep -q '"active":true' "$training_state"; then
+  echo "Training mode is active. Run 'gaming-mode train off' before uninstalling." >&2
+  exit 1
+fi
+
 # Stop game mode first so PPD/governor state is restored while the helper and
 # CLI are still available. Only run the link if it resolves to this plugin.
 cli_target=$(readlink -f "$cli" 2>/dev/null || true)

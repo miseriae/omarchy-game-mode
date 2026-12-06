@@ -1,0 +1,33 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 miseriae
+# Root-owned helper: set a whitelisted NVIDIA GPU power limit.
+# Installed to /usr/local/lib/gaming-mode/set-gpu-power by install.sh.
+set -euo pipefail
+
+if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+  echo "Run this as root through the systemd helper unit." >&2
+  exit 1
+fi
+
+power=${1:-}
+if [[ ! $power =~ ^[0-9]{1,3}$ ]]; then
+  echo "invalid GPU power limit: $power" >&2
+  exit 2
+fi
+if (( power < 5 || power > 250 )); then
+  echo "GPU power limit out of range (5..250): $power" >&2
+  exit 2
+fi
+
+if ! command -v nvidia-smi >/dev/null 2>&1; then
+  echo "nvidia-smi is not installed" >&2
+  exit 1
+fi
+
+if ! nvidia-smi -pl "$power" >/dev/null; then
+  echo "nvidia-smi rejected the GPU power limit: $power" >&2
+  exit 1
+fi
+
+logger -t gaming-mode "GPU power limit ${power}W" 2>/dev/null || true

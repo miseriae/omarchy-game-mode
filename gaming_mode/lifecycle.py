@@ -44,9 +44,17 @@ from .profiles import (
     stop_guard,
 )
 from .state import load_state, locked, save_state, state_is_stale
+from .training import recover_training, training_active
 from .util import ipc_refresh, log, notify
 
 def _activate(reason: str, allow_battery: bool) -> int:
+    if training_active():
+        print(
+            "Training mode is active; run `gaming-mode train off` before "
+            "enabling Game Mode.",
+            file=sys.stderr,
+        )
+        return 4
     with locked():
         state = load_state()
         battery = on_battery()
@@ -408,6 +416,12 @@ def _deactivate(force: bool, reason: str | None, quiet: bool = False) -> int:
 
 
 def _set_cpu_profile(mode: str, allow_battery: bool, automatic: bool = False) -> int:
+    if training_active():
+        print(
+            "Training mode owns the CPU profile; run `gaming-mode train off` first.",
+            file=sys.stderr,
+        )
+        return 4
     with locked():
         state = load_state()
         if not state["active"]:
@@ -544,6 +558,13 @@ def _set_cpu_profile(mode: str, allow_battery: bool, automatic: bool = False) ->
 
 def cmd_config(args: argparse.Namespace) -> int:
     config = load_config()
+    if args.action == "set" and training_active():
+        print(
+            "Training mode is active; run `gaming-mode train off` before "
+            "changing Game Mode defaults.",
+            file=sys.stderr,
+        )
+        return 4
     if args.action == "show":
         out = {"path": str(config_file()), **config}
         print(json.dumps(out, indent=2, sort_keys=True))
@@ -695,11 +716,13 @@ def cmd_config(args: argparse.Namespace) -> int:
 
 
 def cmd_recover(args: argparse.Namespace) -> int:
+    training_rc = recover_training(quiet=True)
     state = load_state()
     if not state["active"]:
-        return 0
+        return training_rc
     if not state_is_stale(state):
         log().info("recover: state belongs to the current boot; leaving it active")
-        return 0
+        return training_rc
     log().info("recovering stale game mode state: %s", state.get("reasons"))
-    return _deactivate(True, None, quiet=True)
+    rc = _deactivate(True, None, quiet=True)
+    return max(training_rc, rc)

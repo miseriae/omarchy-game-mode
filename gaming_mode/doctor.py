@@ -13,7 +13,9 @@ from .hardware import (
     gpu_capabilities,
     helper_capabilities,
     helper_cool_available,
+    gpu_helper_available,
     helper_cool_pct_available,
+    helper_restore_epp_available,
     helper_status,
     power_management_info,
     power_supply_summary,
@@ -21,6 +23,7 @@ from .hardware import (
 from .paths import config_file, plugin_root, state_file
 from .profiles import auto_cool_active, guard_active
 from .status import _fmt, status_payload
+from .training import load_training_state, training_active
 from .telemetry import hypr_monitors
 from .util import read_text, run
 
@@ -217,6 +220,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 "configured COOL cap %s%% needs a 0.6.0 helper; 80%% will be applied"
                 % config["cool_max_pct"],
             )
+        if not helper_restore_epp_available() or not gpu_helper_available():
+            _doctor_line(
+                lines,
+                "warn",
+                "training mode needs helper capability v3 and the GPU power helper; "
+                "re-run `gaming-mode install-helper`",
+            )
     elif helper == "legacy":
         _doctor_line(
             lines,
@@ -241,6 +251,20 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "polkit rule is root-only/not visible to the user; cannot verify. "
             "Reinstall the helper if privileged profile starts fail.",
         )
+
+    training_state = load_training_state()
+    if training_active():
+        _doctor_line(
+            lines,
+            "ok" if not training_state.get("emergency") else "warn",
+            "training mode: ON (%s%s)"
+            % (
+                training_state.get("phase") or "?",
+                ", emergency" if training_state.get("emergency") else "",
+            ),
+        )
+    else:
+        _doctor_line(lines, "ok", "training mode: off")
 
     payload = status_payload(thermal=True)
     active = bool(payload.get("active"))
@@ -764,6 +788,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     "monitors": monitors,
                     "power": power,
                     "power_supplies": supplies,
+                    "training": training_state,
                     "state": {
                         "active": active,
                         "reasons": payload.get("reasons", []),
