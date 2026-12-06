@@ -554,7 +554,7 @@ def train_off(args: argparse.Namespace) -> int:
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
-        for _ in range(75):
+        for _ in range(300):
             time.sleep(0.2)
             if not load_training_state().get("active"):
                 print("Training mode off; CPU/PPD/GPU baselines restored.")
