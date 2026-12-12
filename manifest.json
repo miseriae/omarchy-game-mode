@@ -5,7 +5,7 @@
   "version": "0.7.1",
   "author": "miseriae",
   "license": "MIT",
-  "description": "A reversible game-mode toggle for the Omarchy bar: optional PPD performance, capability-aware CPU profiles, live thermal/status panel, an adaptive COOL guard, and a separate reversible training mode.",
+  "description": "A reversible game-mode toggle for the Omarchy bar: optional PPD performance, capability-aware CPU profiles, live thermal/status panel, an adaptive COOL guard, a separate reversible training mode, and an opt-in reversible ASUS fan boost.",
   "kinds": [
     "bar-widget"
   ],

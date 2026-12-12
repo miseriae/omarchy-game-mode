@@ -31,6 +31,7 @@ Panel {
   property bool forceConfirm: false
   property bool cpuConfirm: false
   property bool batteryConfirm: false
+  property bool fanConfirm: false
   property bool advancedExpanded: false
 
   readonly property var st: hostWidget && hostWidget.state ? hostWidget.state : ({})
@@ -41,6 +42,7 @@ Panel {
   readonly property bool manualActive: active && reasons.indexOf("manual") >= 0
   readonly property bool cpuMax: current ? current.cpu_profile === "max" : false
   readonly property bool cpuCool: current ? current.cpu_profile === "cool" : false
+  readonly property bool fanBoostActive: current ? current.fan_boost === true : false
   readonly property bool coolOk: current ? current.cool_ok !== false : true
   readonly property var capabilities: current && current.capabilities ? current.capabilities : ({})
   readonly property bool capabilitiesLoaded: !!(current && current.capabilities)
@@ -271,6 +273,15 @@ Panel {
     if (hostWidget) hostWidget.cpuAuto()
   }
 
+  function fanBoostOn() {
+    root.fanConfirm = false
+    if (hostWidget) hostWidget.runAction(["fan", "boost", "on"])
+  }
+
+  function fanBoostOff() {
+    if (hostWidget) hostWidget.runAction(["fan", "boost", "off"])
+  }
+
   function primaryAction() {
     if (active) {
       if (manualActive && hostWidget) hostWidget.runAction(["off", "--reason", "manual"])
@@ -289,6 +300,7 @@ Panel {
     forceConfirm = false
     cpuConfirm = false
     batteryConfirm = false
+    fanConfirm = false
     advancedExpanded = false
     refreshThermal()
     if (hostWidget) hostWidget.refresh()
@@ -299,6 +311,7 @@ Panel {
     forceConfirm = false
     cpuConfirm = false
     batteryConfirm = false
+    fanConfirm = false
     advancedExpanded = false
     root.controller.hide()
   }
@@ -309,6 +322,7 @@ Panel {
       root.forceConfirm = false
       root.cpuConfirm = false
       root.batteryConfirm = false
+      root.fanConfirm = false
       root.refreshThermal()
     }
   }
@@ -925,6 +939,101 @@ Panel {
               }
             }
           }
+          // ---------- Fan boost (independent of Game Mode) ----------
+          PanelSectionHeader {
+            text: strings.t("panel.fan_section")
+            foreground: root.fg
+            fontFamily: root.fontFamily
+            visible: root.showAdvanced
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            wrapMode: Text.Wrap
+            visible: !root.fanBoostActive
+            text: "ASUS auto. Cooling boost applies aggressive custom curves to all ASUS profiles and persists until restored."
+            color: root.muted
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            wrapMode: Text.Wrap
+            visible: root.fanBoostActive
+            text: strings.t("panel.fan_boost_active")
+            color: root.accent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Button {
+            width: parent.width
+            visible: !root.fanBoostActive && !root.fanConfirm
+            enabled: !root.busy
+            text: strings.t("panel.enable_fan_boost")
+            foreground: root.fg
+            fontFamily: root.fontFamily
+            fontSize: Style.font.bodySmall
+            bordered: true
+            onClicked: root.fanConfirm = true
+          }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(8)
+            visible: !root.fanBoostActive && root.fanConfirm
+
+            Text {
+              textFormat: Text.PlainText
+              width: parent.width
+              wrapMode: Text.Wrap
+              text: strings.t("panel.fan_boost_confirm")
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Row {
+              width: parent.width
+              spacing: Style.space(8)
+
+              Button {
+                width: (parent.width - parent.spacing) / 2
+                text: strings.t("panel.cancel")
+                foreground: root.fg
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                bordered: true
+                onClicked: root.fanConfirm = false
+              }
+
+              Button {
+                width: (parent.width - parent.spacing) / 2
+                text: strings.t("panel.apply_fan_boost")
+                foreground: root.urgent
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                bordered: true
+                onClicked: root.fanBoostOn()
+              }
+            }
+          }
+
+          Button {
+            width: parent.width
+            visible: root.fanBoostActive
+            enabled: !root.busy
+            text: strings.t("panel.disable_fan_boost")
+            foreground: root.fg
+            fontFamily: root.fontFamily
+            fontSize: Style.font.bodySmall
+            bordered: true
+            onClicked: root.fanBoostOff()
+          }
+
         }
 
         // ---------- Error ----------

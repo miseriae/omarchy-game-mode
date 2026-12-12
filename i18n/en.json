@@ -82,5 +82,11 @@
   "panel.invalid_status": "Invalid status output",
   "panel.parse_status_failed": "Could not parse status output",
   "panel.thermal_failed": "Thermal read failed:",
+  "panel.fan_section": "FAN",
+  "panel.fan_boost_active": "Cooling boost active: custom ASUS fan curves are in use.",
+  "panel.enable_fan_boost": "Enable cooling boost",
+  "panel.disable_fan_boost": "Restore ASUS fan curves",
+  "panel.fan_boost_confirm": "This writes aggressive fan curves to all ASUS profiles. They persist until you restore them; recovery restores them after a crash.",
+  "panel.apply_fan_boost": "Apply fan boost",
   "panel.error_prefix": "Error:"
 }

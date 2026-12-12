@@ -61,6 +61,9 @@ reversible. The default cap is about 4.25 GHz on the 7940HX.
 - Optional training mode: a separate, reversible workload for local model
   training with PPD balanced, CPU COOL, an 80 W default NVIDIA power cap, and a
   thermal/power guard. It never shares state or config with Game Mode.
+- Optional fan boost: an independent ASUS-only fan-curve preset for manual
+  thermal intervention. It is off by default and restores the exact captured
+  curves on shutdown.
 - Capability detection: AMD/Intel/other CPU, EPP availability across every
   cpufreq policy, available governors, integrated/discrete GPU roles,
   NVIDIA/AMD/Intel telemetry, DMI/platform data, ASUS/vendor tools, and
@@ -144,6 +147,7 @@ gaming_mode/
   telemetry.py                    hwmon/NVML/thermal/window reads
   profiles.py                     CPU profiles and auto-COOL helpers
   training.py                     separate training workload and safety guard
+  fan.py                          opt-in ASUS fan-curve snapshot/boost/restore
   config.py, state.py             persistent config/state
   paths.py, constants.py, util.py shared foundations
 install-user.sh                   links the CLI, creates config if missing,
@@ -172,6 +176,7 @@ tests/test_hybrid.py              multi-policy CPU and AC/battery fixtures
 tests/test_gpu.py                 hybrid GPU role and guard selection
 tests/test_platform.py            DMI, power-manager, and fan fallbacks
 tests/test_training.py            training-mode apply/restore and preflight mocks
+tests/test_fan.py                 mocked ASUS fan snapshot/boost/restore
 CHANGELOG.md
 ```
 
@@ -392,6 +397,9 @@ gaming-mode doctor --json-only  # machine-readable summary
 gaming-mode train on            # separate model-training profile
 gaming-mode train status
 gaming-mode train off           # restore all captured baselines
+gaming-mode fan status          # read-only ASUS fan state
+gaming-mode fan boost on        # opt-in aggressive curves
+gaming-mode fan boost off       # restore exact captured curves
 gaming-mode recover
 ./scripts/check.sh        # local validation (qmllint/plugin validate when available)
 ```
@@ -481,6 +489,45 @@ For a support report, include `gaming-mode doctor --json-only` and the CPU
 policy/GPU topology lines. The plugin is tested on one ASUS AMD/NVIDIA laptop;
 other hybrid combinations rely on the fallbacks above and benefit from
 reported results.
+
+## Fan boost
+
+Fan boost is a separate, manual intervention for cases where the ASUS fan
+curves are too conservative. It does not require Game Mode or training mode:
+
+```sh
+gaming-mode fan status
+gaming-mode fan boost on
+gaming-mode fan boost off
+gaming-mode fan recover
+```
+
+`fan boost on` snapshots the exact CPU/GPU curves and enabled flags for the
+Quiet, Balanced, and Performance ASUS profiles, then applies a cooling preset.
+`fan boost off` restores those exact values. It never calls `asusctl
+fan-curve --default`, which would restore factory curves instead of the user's
+previous state.
+
+ASUS stores fan curves persistently in `/etc/asusd/fan_curves.ron`, so fan
+boost is not a temporary, in-memory setting. It remains active until `fan boost
+off` or the next stale-state recovery. `gaming-mode recover` restores the saved
+baseline after a crash or reboot. The default state is always **ASUS auto**;
+the plugin never writes fan curves on install, login, Game Mode changes, or
+training-mode changes.
+
+The preset is:
+
+```text
+CPU/GPU:
+50 °C: 30%
+60 °C: 50%
+70 °C: 75%
+80 °C: 100%
+```
+
+The GPU curve is enabled as part of the preset. Use `fan boost off` if you
+prefer the original ASUS behavior. Fan boost does not change PPD, CPU governor,
+EPP, CPU frequency caps, or GPU power limits.
 
 ## Training mode
 
@@ -664,6 +711,11 @@ and a recovery plan.
   refuse to run at the same time. Training restores the exact captured GPU
   power limit, CPU cap/governor/EPP, and PPD profile on exit. `nvidia-smi -pl`
   is volatile and also resets on reboot.
+- Fan boost is independent and uses `asusctl`/`asusd`; it does not use the root
+  CPU helper. ASUS stores the curves in `/etc/asusd/fan_curves.ron`, so the
+  panel warns that the setting is persistent until restored. The plugin saves
+  the exact previous curves and restores them on `fan boost off` or stale-boot
+  recovery.
 - The safe/cool profiles are session-scoped. Turning game mode off restores the
   PPD baseline and the `powersave` governor; the helper also resets any COOL CPU
   max-frequency cap. With PPD absent, helper capability v3 restores the
@@ -817,6 +869,7 @@ cooled and the AC adapter is recognized.
 ```sh
 PLUGIN_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/io.github.miseriae.game-mode"
 
+gaming-mode fan boost off         # if fan boost is active
 gaming-mode train off             # if training mode is active
 gaming-mode off --force
 gaming-mode uninstall-helper      # restores the session, governor, cap, and EPP

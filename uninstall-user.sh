@@ -51,6 +51,18 @@ if [[ -f $training_state ]] && grep -q '"active":true' "$training_state"; then
   echo "Training mode is active. Run 'gaming-mode train off' before uninstalling." >&2
   exit 1
 fi
+fan_state="${XDG_STATE_HOME:-$HOME/.local/state}/gaming-mode/fan.json"
+if [[ -f $fan_state ]] && grep -q '"active":true' "$fan_state"; then
+  if [[ -x $bin_dir/gaming-mode ]]; then
+    "$bin_dir/gaming-mode" fan boost off >/dev/null || {
+      echo "Fan boost could not be restored. Run 'gaming-mode fan boost off' before uninstalling." >&2
+      exit 1
+    }
+  else
+    echo "Fan boost is active but the CLI is missing; restore it before uninstalling." >&2
+    exit 1
+  fi
+fi
 
 # Stop game mode first so PPD/governor state is restored while the helper and
 # CLI are still available. Only run the link if it resolves to this plugin.

@@ -6,6 +6,12 @@ import os
 import sys
 from .constants import APP, CPU_PROFILES, VERSION
 from .doctor import cmd_doctor
+from .fan import (
+    fan_boost_off,
+    fan_boost_on,
+    fan_status,
+    recover_fan,
+)
 from .guard import cmd_guard
 from .lifecycle import (
     _activate,
@@ -60,6 +66,10 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def cmd_train_recover(args: argparse.Namespace) -> int:
     return recover_training()
+
+
+def cmd_fan_recover(args: argparse.Namespace) -> int:
+    return recover_fan()
 
 
 def _run_sudo_script(script_name: str) -> int:
@@ -228,6 +238,30 @@ def build_parser() -> argparse.ArgumentParser:
         "guard", help=argparse.SUPPRESS
     )
     train_guard_parser.set_defaults(func=train_guard)
+
+    fan = sub.add_parser(
+        "fan", help="temporary ASUS fan-curve boost, independent of Game Mode"
+    )
+    fan_sub = fan.add_subparsers(dest="fan_action", required=True)
+
+    fan_status_parser = fan_sub.add_parser(
+        "status", help="show the fan boost state"
+    )
+    fan_status_parser.add_argument("--json", action="store_true")
+    fan_status_parser.set_defaults(func=fan_status)
+
+    fan_boost_parser = fan_sub.add_parser(
+        "boost", help="enable or restore the aggressive fan preset"
+    )
+    fan_boost_parser.add_argument("state", choices=("on", "off"))
+    fan_boost_parser.set_defaults(func=lambda args: (
+        fan_boost_on(args) if args.state == "on" else fan_boost_off(args)
+    ))
+
+    fan_recover_parser = fan_sub.add_parser(
+        "recover", help="restore a stale fan boost after a reboot"
+    )
+    fan_recover_parser.set_defaults(func=cmd_fan_recover)
 
     return parser
 

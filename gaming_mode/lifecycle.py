@@ -43,6 +43,7 @@ from .profiles import (
     start_guard,
     stop_guard,
 )
+from .fan import recover_fan
 from .state import load_state, locked, save_state, state_is_stale
 from .training import recover_training, training_active
 from .util import ipc_refresh, log, notify
@@ -717,12 +718,13 @@ def cmd_config(args: argparse.Namespace) -> int:
 
 def cmd_recover(args: argparse.Namespace) -> int:
     training_rc = recover_training(quiet=True)
+    fan_rc = recover_fan(quiet=True)
     state = load_state()
     if not state["active"]:
-        return training_rc
+        return max(training_rc, fan_rc)
     if not state_is_stale(state):
         log().info("recover: state belongs to the current boot; leaving it active")
-        return training_rc
+        return max(training_rc, fan_rc)
     log().info("recovering stale game mode state: %s", state.get("reasons"))
     rc = _deactivate(True, None, quiet=True)
-    return max(training_rc, rc)
+    return max(training_rc, fan_rc, rc)

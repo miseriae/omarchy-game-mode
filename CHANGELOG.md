@@ -43,8 +43,11 @@
   cannot overlap.
 - Added the narrow GPU power-limit helper and polkit unit; training refuses to
   start until the helper capability v3 and GPU helper are installed.
+- Added an independent, opt-in ASUS fan boost with exact curve snapshots,
+  profile-wide restore, stale-boot recovery, and a panel control. It is off by
+  default and never writes fan curves on normal Game Mode/training operations.
 - Added installer, uninstaller, boot-aware recovery, multi-policy CPU, AC/battery,
-  GPU topology, platform/fan, and training-mode tests (76 total).
+  GPU topology, platform/fan, training-mode, and fan-boost tests (84 total).
 
 ## 0.7.1 — 2026-11-29
 

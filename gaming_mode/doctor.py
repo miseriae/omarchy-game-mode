@@ -22,6 +22,7 @@ from .hardware import (
 )
 from .paths import config_file, plugin_root, state_file
 from .profiles import auto_cool_active, guard_active
+from .fan import load_fan_state
 from .status import _fmt, status_payload
 from .training import load_training_state, training_active
 from .telemetry import hypr_monitors
@@ -251,6 +252,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "polkit rule is root-only/not visible to the user; cannot verify. "
             "Reinstall the helper if privileged profile starts fail.",
         )
+
+    fan_state = load_fan_state()
+    if fan_state.get("active"):
+        _doctor_line(
+            lines,
+            "warn",
+            "fan boost: ON (%s); ASUS curves are custom until restored"
+            % (fan_state.get("preset") or "custom"),
+        )
+    else:
+        _doctor_line(lines, "ok", "fan boost: off (ASUS auto)")
 
     training_state = load_training_state()
     if training_active():
@@ -789,6 +801,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     "power": power,
                     "power_supplies": supplies,
                     "training": training_state,
+                    "fan": fan_state,
                     "state": {
                         "active": active,
                         "reasons": payload.get("reasons", []),

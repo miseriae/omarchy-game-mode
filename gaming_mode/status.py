@@ -2,6 +2,7 @@
 from __future__ import annotations
 from .config import load_config
 from .constants import COOL_EPP, DESIRED_GOVERNOR, SAFE_EPP
+from .fan import load_fan_state
 from .hardware import (
     cool_max_ok,
     cpu_hw_max_freq,
@@ -29,6 +30,7 @@ from .telemetry import thermal_snapshot
 
 def status_payload(thermal: bool = False) -> dict:
     state = load_state()
+    fan_state = load_fan_state()
     actual = ppd_get()
     ppd_available = bool(actual)
     gov_values = governors()
@@ -108,6 +110,9 @@ def status_payload(thermal: bool = False) -> dict:
         "auto_cool_active": (auto_cool_active() if active else False),
         "adaptive_cool": config["adaptive_cool"],
         "gpu_source": config["gpu_source"],
+        "fan_boost": bool(fan_state.get("active")),
+        "fan_boost_preset": fan_state.get("preset", ""),
+        "fan_boost_phase": fan_state.get("phase", "idle"),
         "guard_active": (guard_active() if active else False),
         "helper": helper,
         "governor_managed": bool(state.get("governor_managed", False)),

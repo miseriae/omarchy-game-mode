@@ -53,6 +53,18 @@ def training_log_file() -> Path:
     return state_dir() / "training.log"
 
 
+def fan_state_file() -> Path:
+    return state_dir() / "fan.json"
+
+
+def fan_lock_file() -> Path:
+    return state_dir() / "fan.lock"
+
+
+def fan_baseline_file() -> Path:
+    return state_dir() / "fan-baseline.json"
+
+
 def ensure_state_dir() -> Path:
     d = state_dir()
     d.mkdir(parents=True, exist_ok=True)
