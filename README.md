@@ -62,8 +62,8 @@ reversible. The default cap is about 4.25 GHz on the 7940HX.
   training with PPD balanced, CPU COOL, an 80 W default NVIDIA power cap, and a
   thermal/power guard. It never shares state or config with Game Mode.
 - Optional fan boost: an independent ASUS-only fan-curve preset for manual
-  thermal intervention. It is off by default and restores the exact captured
-  curves on shutdown.
+  thermal intervention. It is off by default, hidden under **CPU & fan controls
+  (advanced)** in the panel, and restores the exact captured curves on shutdown.
 - Capability detection: AMD/Intel/other CPU, EPP availability across every
   cpufreq policy, available governors, integrated/discrete GPU roles,
   NVIDIA/AMD/Intel telemetry, DMI/platform data, ASUS/vendor tools, and

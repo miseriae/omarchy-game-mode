@@ -45,9 +45,12 @@
   start until the helper capability v3 and GPU helper are installed.
 - Added an independent, opt-in ASUS fan boost with exact curve snapshots,
   profile-wide restore, stale-boot recovery, and a panel control. It is off by
-  default and never writes fan curves on normal Game Mode/training operations.
+  default, hidden under the Advanced section, and never writes fan curves on
+  normal Game Mode/training operations.
+- Made the panel body scrollable so expanded Advanced and fan controls remain
+  reachable on shorter screens.
 - Added installer, uninstaller, boot-aware recovery, multi-policy CPU, AC/battery,
-  GPU topology, platform/fan, training-mode, and fan-boost tests (84 total).
+  GPU topology, platform/fan, training-mode, and fan-boost tests (88 total).
 
 ## 0.7.1 — 2026-11-29
 

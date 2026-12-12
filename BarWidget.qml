@@ -302,6 +302,21 @@ BarWidget {
     }
   }
 
+  Timer {
+    id: actionWatchdog
+    interval: 2000
+    running: root.busy
+    repeat: true
+    onTriggered: {
+      // Self-heal if a process exited without clearing the action state.
+      if (!actionProc.running && root.busy) {
+        root.busy = false
+        root.refresh()
+        root.actionFinished()
+      }
+    }
+  }
+
   Process {
     id: actionProc
     command: []

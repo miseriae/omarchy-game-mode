@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import grp
 import json
 import os
 import re
@@ -29,6 +30,7 @@ FAN_PROFILES = ("quiet", "balanced", "performance")
 FAN_NAMES = ("CPU", "GPU")
 FAN_BOOST_DATA = "50c:30%,60c:50%,70c:75%,80c:100%"
 FAN_PRESET = "cooling-boost"
+FAN_WRITE_GROUPS = {"wheel", "adm", "sudo", "users"}
 
 _BLOCK_RE = re.compile(
     r"\(\s*fan:\s*([A-Za-z]+),\s*"
@@ -91,6 +93,26 @@ def save_fan_state(state: dict) -> None:
 
 def fan_active() -> bool:
     return bool(load_fan_state().get("active"))
+
+
+def asusctl_write_access() -> tuple[bool, str]:
+    """Return whether this user may write fan curves through asusd's D-Bus policy."""
+    if os.geteuid() == 0:
+        return True, ""
+    gids = set(os.getgroups()) | {os.getegid()}
+    names = set()
+    for gid in gids:
+        try:
+            names.add(grp.getgrgid(gid).gr_name)
+        except KeyError:
+            continue
+    if names & FAN_WRITE_GROUPS:
+        return True, ""
+    return (
+        False,
+        "user is not in a group allowed to write asusd fan curves "
+        "(wheel/adm/sudo/users)",
+    )
 
 
 @contextlib.contextmanager
@@ -247,6 +269,10 @@ def fan_boost_on(args: argparse.Namespace) -> int:
             return 1
         if shutil.which("asusctl") is None:
             print("asusctl is not installed; fan control is unavailable.", file=sys.stderr)
+            return 1
+        allowed, reason = asusctl_write_access()
+        if not allowed:
+            print("Fan boost needs asusd write permission: " + reason, file=sys.stderr)
             return 1
 
         baseline, error = snapshot_profiles()

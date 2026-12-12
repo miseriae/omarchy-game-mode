@@ -9,7 +9,7 @@ import json
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 from gaming_mode import cli, fan
@@ -128,9 +128,45 @@ class FanTests(unittest.TestCase):
             self.assertEqual(fan.recover_fan(quiet=True), 0)
         runner.assert_not_called()
 
+    def test_write_access_accepts_wheel_group(self) -> None:
+        with (
+            mock.patch.object(fan.os, "geteuid", return_value=1000),
+            mock.patch.object(fan.os, "getgroups", return_value=[1000]),
+            mock.patch.object(fan.os, "getegid", return_value=1000),
+            mock.patch.object(fan.grp, "getgrgid", return_value=mock.Mock(gr_name="wheel")),
+        ):
+            self.assertEqual(fan.asusctl_write_access(), (True, ""))
+
+    def test_write_access_rejects_unlisted_group(self) -> None:
+        with (
+            mock.patch.object(fan.os, "geteuid", return_value=1000),
+            mock.patch.object(fan.os, "getgroups", return_value=[1000]),
+            mock.patch.object(fan.os, "getegid", return_value=1000),
+            mock.patch.object(fan.grp, "getgrgid", return_value=mock.Mock(gr_name="video")),
+        ):
+            allowed, reason = fan.asusctl_write_access()
+        self.assertFalse(allowed)
+        self.assertIn("wheel/adm/sudo/users", reason)
+
+    def test_write_access_allows_root(self) -> None:
+        with mock.patch.object(fan.os, "geteuid", return_value=0):
+            self.assertEqual(fan.asusctl_write_access(), (True, ""))
+
+    def test_boost_on_refuses_without_write_access(self) -> None:
+        with (
+            mock.patch.object(fan.shutil, "which", return_value="/usr/bin/asusctl"),
+            mock.patch.object(fan, "asusctl_write_access", return_value=(False, "no access")),
+            mock.patch.object(fan, "snapshot_profiles") as snapshot,
+            redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(fan.fan_boost_on(mock.Mock()), 1)
+        snapshot.assert_not_called()
+        self.assertFalse(fan.load_fan_state()["active"])
+
     def test_boost_on_and_off_snapshot_restore(self) -> None:
         with (
             mock.patch.object(fan.shutil, "which", return_value="/usr/bin/asusctl"),
+            mock.patch.object(fan, "asusctl_write_access", return_value=(True, "")),
             mock.patch.object(fan, "snapshot_profiles", return_value=(BASELINE, "")),
             mock.patch.object(fan, "_apply_boost", return_value=(True, "")),
             mock.patch.object(fan, "_restore_baseline", return_value=[]),

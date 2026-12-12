@@ -2,7 +2,7 @@
 from __future__ import annotations
 from .config import load_config
 from .constants import COOL_EPP, DESIRED_GOVERNOR, SAFE_EPP
-from .fan import load_fan_state
+from .fan import asusctl_write_access, load_fan_state
 from .hardware import (
     cool_max_ok,
     cpu_hw_max_freq,
@@ -45,6 +45,10 @@ def status_payload(thermal: bool = False) -> dict:
     current_max = cpu_max_freq()
     hw_max = cpu_hw_max_freq()
     config = load_config()
+    caps = system_capabilities()
+    gpu_caps = caps.get("gpu") if isinstance(caps.get("gpu"), dict) else None
+    if gpu_caps is not None:
+        gpu_caps["fan_write"] = asusctl_write_access()[0]
     cool_pct = state.get("cool_max_pct") or config["cool_max_pct"]
     cool_limit = hw_max * cool_pct / 100.0 if hw_max is not None else None
     profiles = cpu_profiles()
@@ -123,7 +127,7 @@ def status_payload(thermal: bool = False) -> dict:
         or (not ppd_available)
         or (not state.get("ppd"))
         or (actual == state.get("ppd")),
-        "capabilities": system_capabilities(),
+        "capabilities": caps,
         "updated": state.get("updated", 0),
     }
     if thermal:
