@@ -49,6 +49,9 @@
   normal Game Mode/training operations.
 - Made the panel body scrollable so expanded Advanced and fan controls remain
   reachable on shorter screens.
+- Fixed fan boost apply: ASUS requires eight curve points, not four. The preset
+  is now expanded to eight points, and apply failures report the real asusctl
+  error instead of only a generic rollback message.
 - Added installer, uninstaller, boot-aware recovery, multi-policy CPU, AC/battery,
   GPU topology, platform/fan, training-mode, and fan-boost tests (88 total).
 

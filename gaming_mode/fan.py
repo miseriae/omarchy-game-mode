@@ -28,7 +28,7 @@ from .util import run
 FAN_VERSION = 1
 FAN_PROFILES = ("quiet", "balanced", "performance")
 FAN_NAMES = ("CPU", "GPU")
-FAN_BOOST_DATA = "50c:30%,60c:50%,70c:75%,80c:100%"
+FAN_BOOST_DATA = "50c:30%,55c:40%,60c:50%,65c:62%,70c:75%,75c:87%,80c:100%,85c:100%"
 FAN_PRESET = "cooling-boost"
 FAN_WRITE_GROUPS = {"wheel", "adm", "sudo", "users"}
 
@@ -316,7 +316,8 @@ def fan_boost_on(args: argparse.Namespace) -> int:
                 }
             )
             save_fan_state(state)
-            print("Fan boost could not be applied; original curves restored.", file=sys.stderr)
+            print("Fan boost could not be applied: " + error, file=sys.stderr)
+            print("Original curves restored.", file=sys.stderr)
             return 1
 
         state["phase"] = "active"

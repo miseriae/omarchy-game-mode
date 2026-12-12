@@ -520,10 +520,17 @@ The preset is:
 ```text
 CPU/GPU:
 50 °C: 30%
+55 °C: 40%
 60 °C: 50%
+65 °C: 62%
 70 °C: 75%
+75 °C: 87%
 80 °C: 100%
+85 °C: 100%
 ```
+
+ASUS requires exactly eight curve points, so the four anchor temperatures are
+expanded into eight points.
 
 The GPU curve is enabled as part of the preset. Use `fan boost off` if you
 prefer the original ASUS behavior. Fan boost does not change PPD, CPU governor,

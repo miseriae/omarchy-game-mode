@@ -99,7 +99,7 @@ class FanTests(unittest.TestCase):
             ok, error = fan._apply_boost(BASELINE)
         self.assertTrue(ok)
         self.assertEqual(error, "")
-        self.assertIn("50c:30%,60c:50%,70c:75%,80c:100%", calls[0])
+        self.assertIn("50c:30%,55c:40%,60c:50%,65c:62%,70c:75%,75c:87%,80c:100%,85c:100%", calls[0])
         self.assertIn("--enable-fan-curve", calls[1])
 
     def test_restore_restores_data_and_enabled_flags(self) -> None:
